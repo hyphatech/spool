@@ -84,14 +84,14 @@ and `Spool.Runner.stop` stops it.
 
 ## With an agent
 
-Each release installs its documentation for an agent with it, at
-`$(opam var spool:doc)`: `llms.txt`, and every page in Markdown. An agent
-reads it when your project's `AGENTS.md` tells it to:
+Every package of spool installs its documentation for an agent with it, at
+`$(opam var <package>:doc)`: `llms.txt`, and every page in Markdown. An
+agent reads it when your project's `AGENTS.md` tells it to:
 
 ```md
-Before writing code with spool, read `$(opam var spool:doc)/llms.txt` and
-the pages it lists for the parts you need, and use those parts rather than
-writing your own.
+Before working with spool, read `llms.txt` in `$(opam var <package>:doc)`, for
+any spool package the project installs, then the pages it lists for the parts
+you need, and use those parts rather than writing your own.
 ```
 
 ## Contributing

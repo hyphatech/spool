@@ -1,5 +1,11 @@
 # Changes
 
+## 0.7.2 (2026-12-03)
+
+- Every package installs the documentation for agents, `llms.txt` and every
+  page, in `$(opam var <package>:doc)`, and every interface it installs
+  names its page there, or `llms.txt`. The README's *With an agent* says so.
+
 ## 0.7.1 (2026-11-22)
 
 - The spool package installs its documentation for agents: each page as

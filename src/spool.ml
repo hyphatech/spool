@@ -1758,10 +1758,12 @@ module Runner = struct
      outlives it by a poll. *)
   let sleep t span =
     if not t.closed then
-      ignore
-        (Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock span) (fun () ->
-             Eio.Condition.await_no_mutex t.quit;
-             Ok ()))
+      match
+        Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock span) (fun () ->
+            Eio.Condition.await_no_mutex t.quit;
+            Ok ())
+      with
+      | Ok () | Error `Timeout -> ()
 
   let create ~sw ~net ~mono_clock ~now ?(pool_size = 2) ?(poll = Mtime.Span.s)
       ?(lease = Mtime.Span.min) ?(retain_completed = Mtime.Span.day)
@@ -2107,7 +2109,9 @@ module Runner = struct
                    let outcome = run_attempt t h row in
                    Hashtbl.remove t.running id;
                    let took = since t started in
-                   ignore (finish t h ~id ~attempt ~max_attempts ~took outcome))
+                   ignore
+                     (finish t h ~id ~attempt ~max_attempts ~took outcome
+                       : state option))
              with
             | Eio.Cancel.Cancelled _ -> Hashtbl.remove t.running id
             | e ->
@@ -2233,10 +2237,12 @@ module Runner = struct
       in
       if q.dirty then q.dirty <- false
       else (
-        ignore
-          (Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock wait) (fun () ->
+        (match
+           Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock wait) (fun () ->
                Eio.Condition.await_no_mutex q.cond;
-               Ok ()));
+               Ok ())
+         with
+        | Ok () | Error `Timeout -> ());
         q.dirty <- false);
       queue_loop t q
     end
@@ -2487,12 +2493,14 @@ module Runner = struct
     if not t.closing then begin
       t.closing <- true;
       wake_all t;
-      ignore
-        (Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock grace) (fun () ->
+      (match
+         Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock grace) (fun () ->
              while Hashtbl.length t.running > 0 do
                Eio.Condition.await_no_mutex t.idle
              done;
-             Ok ()));
+             Ok ())
+       with
+      | Ok () | Error `Timeout -> ());
       let left = Hashtbl.fold (fun id r acc -> (id, r) :: acc) t.running [] in
       List.iter (fun (id, r) -> lost t id r Stopping) left;
       Eio.Fiber.yield ();

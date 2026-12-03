@@ -10,7 +10,7 @@ documentation site, [docs/](docs/src/content/docs/index.mdx).
 ```sh
 make setup   # once: the switch spool, all dependencies
 make test    # starts the test Postgres in Podman, runs every test
-make lint    # formatting, odoc, the release build, litany, and the dashboard's bundle rebuilt and compared
+make lint    # formatting, odoc, the release build, Hypha's rules by litany, and the dashboard's bundle rebuilt and compared
 make fmt     # format in place
 make dashboard  # the dashboard's page built into dashboard/assets, to commit
 make docs    # the documentation site into _build/docs, as Pages publishes it, and
@@ -163,4 +163,9 @@ you broke it. Cite an entry by its bold phrase.
   run; and the dashboard page's entry, built without the element it draws
   in -- each a constant written in source or a build. Symptom: `make
   lint`'s litany reports `restricted-dependency` outside `src/spool.ml`
-  and `dashboard/web/src/main.ml`.
+  and `dashboard/web/src/main.ml`, by spool's own forbid among Hypha's.
+- **The `litany` file's two `per-path`s are the page's client and its
+  printer**: `dashboard/web/printer/`, a build-time program that prints the
+  client and its errors, and the client, `dashboard/web/src/api.ml`, which
+  Spindle's printer writes as the build runs, so its code is Spindle's to
+  hold.

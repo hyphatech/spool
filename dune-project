@@ -47,7 +47,7 @@
   (timedesc (>= 3.1.2))
   (eio_main (and :with-test (>= 1.5)))
   (alcotest (and :with-test (>= 1.9.1)))
-  (hypha-litany (and :with-dev-setup (>= 1.2.2) (< 2.0.0)))
+  (hypha-litany (and :with-dev-setup (>= 1.3.0) (< 2.0.0)))
   (merlin (and :with-dev-setup (>= 5.6-504)))
   (ocaml-lsp-server (and :with-dev-setup (>= 1.25.0)))
   (ocamlformat (and :with-dev-setup (= 0.29.0)))
