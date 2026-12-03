@@ -34,8 +34,9 @@ build: ## build everything
 test: db ## run the tests
 	SPOOL_TEST_PG=$(PG_TEST_URL) $(OPAM) dune test --force
 
-# Release is the profile opam installs with.
-lint: dashboard-check ## check formatting, docs, the release build, litany's rules and the dashboard's bundle
+# Release is the profile opam installs with. litany holds the code to
+# Hypha's rules, as the litany file selects them.
+lint: dashboard-check ## check formatting, docs, the release build, Hypha's rules and the dashboard's bundle
 	$(OPAM) dune build @all @fmt @doc
 	$(OPAM) dune build --profile release @all
 	$(OPAM) litany check

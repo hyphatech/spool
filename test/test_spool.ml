@@ -305,7 +305,7 @@ let test_retry_in_waits_what_it_names () =
                 Error (J.Retry_in (Mtime.Span.(7 * s), "rate limited")));
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       Alcotest.check instant "seven seconds on"
         (plus (now ()) Mtime.Span.(7 * s))
         (find conn id).scheduled_at;
@@ -319,7 +319,7 @@ let test_the_last_attempt_discards () =
       let r =
         runner ~now target [ J.handle kind (fun _ _ -> Error (J.Retry "no")) ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       at := plus !at Mtime.Span.min;
       Alcotest.check outcomes "discarded" [ (id, J.Discarded) ] (drain r);
       let info = find conn id in
@@ -460,7 +460,7 @@ let test_order_is_priority_then_instant_then_enqueueing () =
       let kind = text "ordered" in
       let seen = ref [] in
       let e ?priority ?at arg =
-        ignore (enqueue conn ~now:(now ()) ?priority ?at kind arg)
+        ignore (enqueue conn ~now:(now ()) ?priority ?at kind arg : J.Id.t)
       in
       e ~priority:5 "late priority";
       e
@@ -479,7 +479,7 @@ let test_order_is_priority_then_instant_then_enqueueing () =
                 Ok ());
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       Alcotest.(check (list string))
         "in order"
         [ "earlier"; "first enqueued"; "second enqueued"; "late priority" ]
@@ -522,14 +522,14 @@ let test_cancel_and_retry () =
         (Option.is_none (ok "retry" (J.retry conn ~now:(now ()) fails)));
       (* Discarded again, and meanwhile the key asked again: the retry is
          the job already waiting. *)
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       let fresh = enqueue conn ~now:(now ()) ~unique:"k" kind "fresh" in
       (match ok "retry" (J.retry conn ~now:(now ()) fails) with
       | Some id -> check_bool "the waiting one" true (J.Id.equal id fresh)
       | None -> Alcotest.fail "no answer");
       Alcotest.check state "the retried row left finished" J.Discarded
         (find conn fails).state;
-      ignore (ok "retry" (J.retry conn ~now:(now ()) waiting));
+      ignore (ok "retry" (J.retry conn ~now:(now ()) waiting) : J.Id.t option);
       Alcotest.check state "a cancelled job retried" J.Available
         (find conn waiting).state;
       J.Runner.stop r)
@@ -735,7 +735,7 @@ let test_a_notification_wakes_a_sleeping_queue () =
       in
       J.Runner.start r;
       sleep Mtime.Span.(500 * ms);
-      ignore (enqueue conn ~now:(real_now ()) kind "x");
+      ignore (enqueue conn ~now:(real_now ()) kind "x" : J.Id.t);
       eventually
         ~within:Mtime.Span.(2 * s)
         "run long before the poll"
@@ -760,7 +760,7 @@ let test_a_runner_idle_past_the_heartbeat_still_runs_jobs () =
       in
       J.Runner.start r;
       sleep Mtime.Span.(12 * s);
-      ignore (enqueue conn ~now:(real_now ()) kind "x");
+      ignore (enqueue conn ~now:(real_now ()) kind "x" : J.Id.t);
       eventually
         ~within:Mtime.Span.(3 * s)
         "heard, after the heartbeat"
@@ -786,7 +786,7 @@ let test_jobs_run_without_the_listener () =
       Db_target.exec conn
         "select pg_terminate_backend(pid) from pg_stat_activity where datname \
          = current_database() and query like 'LISTEN%'";
-      ignore (enqueue conn ~now:(real_now ()) kind "x");
+      ignore (enqueue conn ~now:(real_now ()) kind "x" : J.Id.t);
       eventually ~within:Mtime.Span.(3 * s) "run by the poll" (fun () -> !ran);
       J.Runner.stop r)
 
@@ -828,7 +828,7 @@ let test_finished_rows_are_pruned_by_retention () =
         if String.equal arg "bad" then Error (J.Discard "no") else Ok ()
       in
       let r = runner ~now target [ J.handle kind handler ] in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       J.Runner.stop r;
       at := plus !at Mtime.Span.(2 * day);
       let pruner = runner ~now target [ J.handle kind handler ] in
@@ -919,7 +919,7 @@ let test_no_payload_reaches_a_log () =
           let now, at = clock () in
           let secret = "s3cr3t-payload" in
           let kind = text "private" in
-          ignore (enqueue conn ~now:(now ()) kind secret);
+          ignore (enqueue conn ~now:(now ()) kind secret : J.Id.t);
           let calls = ref 0 in
           let r =
             runner ~now target
@@ -932,11 +932,11 @@ let test_no_payload_reaches_a_log () =
                     | _ -> Ok ());
               ]
           in
-          ignore (drain r);
+          ignore (drain r : (J.Id.t * J.state) list);
           at := plus !at Mtime.Span.min;
-          ignore (drain r);
+          ignore (drain r : (J.Id.t * J.state) list);
           at := plus !at Mtime.Span.min;
-          ignore (drain r);
+          ignore (drain r : (J.Id.t * J.state) list);
           J.Runner.stop r;
           check_bool "something was logged" true (!lines <> []);
           List.iter
@@ -1040,7 +1040,7 @@ let test_each_attempt_is_counted_by_its_second () =
                 | _ -> Ok ());
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       let a_minute_ago =
         Option.value ~default:(now ())
           (Ptime.sub_span (now ()) (Ptime.Span.of_int_s 60))
@@ -1080,7 +1080,7 @@ let test_delete_removes_any_job_but_a_running_one () =
       check_bool "gone" true (Option.is_none (ok "find" (J.find conn waiting)));
       let finished = enqueue conn ~now:(now ()) kind "f" in
       let r = runner ~now target [ J.handle kind done_ ] in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       check_bool "a finished job deleted" true
         (ok "delete" (J.delete conn ~now:(now ()) finished));
       check_bool "an unknown id is no deletion" false
@@ -1338,13 +1338,19 @@ let test_a_tick_is_one_job_across_runners () =
           ]
       in
       let a = start () and b = start () and c = start () in
-      List.iter (fun r -> ignore (drain r)) [ a; b; c ];
+      List.iter
+        (fun r -> ignore (drain r : (J.Id.t * J.state) list))
+        [ a; b; c ];
       check_int "nothing before its first tick" 0 !ran;
       at := plus !at Mtime.Span.min;
-      List.iter (fun r -> ignore (drain r)) [ a; b; c ];
+      List.iter
+        (fun r -> ignore (drain r : (J.Id.t * J.state) list))
+        [ a; b; c ];
       check_int "its tick, once" 1 !ran;
       at := plus !at Mtime.Span.(10 * min);
-      List.iter (fun r -> ignore (drain r)) [ a; b; c ];
+      List.iter
+        (fun r -> ignore (drain r : (J.Id.t * J.state) list))
+        [ a; b; c ];
       check_int "ten missed, the latest alone" 2 !ran;
       (match ok "schedules" (J.Schedule.list conn) with
       | [ (i : J.Schedule.info) ] ->
@@ -1492,7 +1498,7 @@ let test_many_are_enqueued_at_once () =
                 Ok ());
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       check_int "every one run" 503 !seen;
       J.Runner.stop r)
 
@@ -1535,7 +1541,7 @@ let test_a_summary_runs_once_after_every_row () =
                 Ok ());
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       Alcotest.(check (list string))
         "the summary last, once"
         [ "1"; "2"; "3"; "summary" ]
@@ -1560,7 +1566,7 @@ let test_a_failed_row_cancels_what_waits_on_it () =
             J.handle summary done_;
           ]
       in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       let cancelled id =
         let info = find conn id in
         Alcotest.check state "cancelled" J.Cancelled info.state;
@@ -1580,12 +1586,12 @@ let test_what_a_job_waits_for_may_be_gone_or_done () =
       let next = text "next" in
       let g = enqueue conn ~now:(now ()) gone "g" in
       let r = runner ~now target [ J.handle gone done_; J.handle next done_ ] in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       let n = enqueue_after conn ~now:(now ()) ~waits_for:[ g ] next "n" in
       Alcotest.check state "a completed job no longer kept is done" J.Available
         (find conn n).state;
       let c = enqueue conn ~now:(now ()) next "c" in
-      ignore (ok "cancel" (J.cancel conn ~now:(now ()) c));
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) c) : bool);
       let w = enqueue_after conn ~now:(now ()) ~waits_for:[ c ] next "w" in
       Alcotest.check state "one waiting for a cancelled job is cancelled"
         J.Cancelled (find conn w).state;
@@ -1597,7 +1603,7 @@ let test_cancelling_a_job_cancels_what_waits_on_it () =
       let kind = text "step" in
       let a = enqueue conn ~now:(now ()) kind "a" in
       let b = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] kind "b" in
-      ignore (ok "cancel" (J.cancel conn ~now:(now ()) a));
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) a) : bool);
       Alcotest.check state "cancelled with it" J.Cancelled (find conn b).state)
 
 let test_a_workflow_is_its_jobs_and_their_edges () =
@@ -1682,7 +1688,7 @@ let test_jobs_are_listed_newest_first_a_page_at_a_time () =
         (List.length (ok "jobs" (J.jobs conn ~kind:"a" ~before:last ~limit:10)));
       check_int "by queue" 1
         (List.length (ok "jobs" (J.jobs conn ~queue:"other" ~limit:10)));
-      ignore (ok "cancel" (J.cancel conn ~now:(now ()) other));
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) other) : bool);
       check_int "by state" 1
         (List.length (ok "jobs" (J.jobs conn ~state:J.Cancelled ~limit:10)));
       Alcotest.(check (list (triple string state int)))
@@ -1730,10 +1736,10 @@ let test_jobs_are_found_by_when_an_attempt_finished () =
           ]
       in
       let start = now () in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       at := plus !at Mtime.Span.(2 * min);
       let ok_late = enqueue conn ~now:(now ()) kind "ok" in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       let first = (start, plus start Mtime.Span.min) in
       let ids which span =
         List.map
@@ -1763,7 +1769,7 @@ let test_a_finished_job_runs_again_as_a_copy () =
       let kind = text ~queue:"default" "note" in
       let first = enqueue conn ~now:(now ()) ~unique:"k" kind "hello" in
       let r = runner ~now target [ J.handle kind done_ ] in
-      ignore (drain r);
+      ignore (drain r : (J.Id.t * J.state) list);
       (match ok "again" (J.run_again conn ~now:(now ()) first) with
       | None -> Alcotest.fail "not run again"
       | Some copy ->

@@ -1,5 +1,7 @@
 (** A five-field cron expression -- minute, hour, day of the month, month, day
-    of the week -- read in a time zone, and the instants it names. *)
+    of the week -- read in a time zone, and the instants it names.
+
+    Its documents, a page for each part: [$(opam var spool:doc)/llms.txt]. *)
 
 type t
 

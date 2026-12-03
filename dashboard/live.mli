@@ -1,5 +1,8 @@
 (** The queue's live state, read once a second by one fiber of the process while
-    anyone watches, and sent to every viewer as what changed. *)
+    anyone watches, and sent to every viewer as what changed.
+
+    Its documents, a page for each part:
+    [$(opam var spool-dashboard:doc)/llms.txt]. *)
 
 type stream
 (** The live route's events. *)
