@@ -4,6 +4,7 @@ title: Handlers
 
 import { Code } from "@astrojs/starlight/components";
 import mail from "@examples/mail.ml?raw";
+import Lifecycle from "@figures/lifecycle.svg";
 
 A handler is what one attempt at a job of a kind does. `Spool.handle` pairs
 a kind with a function of the attempt and the payload, and the runner is
@@ -19,7 +20,8 @@ A handler answers `Ok ()`, `Retry reason` (after the kind's backoff),
 waits). The reason is in words for an operator, kept with the attempt in
 the job's `errors`.
 
-A failed attempt that was the job's last discards it.
+A failed attempt that was the job's last ends it: the job is failing, and
+a runner settles it as discarded, as below.
 
 ## A raise, and a timeout
 
@@ -35,8 +37,51 @@ carries it.
 `Spool.job` is the attempt a handler is running: its `id`, its `attempt`,
 counting from one, its `max_attempts` and its `inserted_at`.
 
+## How a job ends
+
+<Lifecycle />
+
+A job ends completed, or it fails: its attempts exhausted, discarded by its
+handler, expired before it ran, or cancelled. A job that fails is
+`Failing` until a runner settles it as `Discarded` or `Cancelled`; its
+`info.ending` says which of the four it was, and keeps saying it.
+
+## Recording how it ended
+
+Where the application keeps its own record of the work -- an invoice's
+PDF, an order's state -- `Spool.handle` takes what to write when the job
+ends, and writes it in the transaction that ends the job, so the job and
+the record commit together or not at all:
+
+```ocaml
+let render =
+  Spool.handle invoice
+    ~completed:(fun conn order url -> Invoices.set_pdf conn order url)
+    ~failed:(fun conn order how -> Invoices.mark_failed conn order how)
+    (fun _job order -> Pdf.render order)
+```
+
+`~completed` is given the work's answer, after the statement guarded by
+the lease, so a runner whose lease was taken writes nothing. A write that
+answers a failure rolls the completion back and is the attempt's failure.
+
+`~failed` is given how the job ended, once, however it failed and in
+whichever process: a cancel from the dashboard, an expiry the heartbeat
+found, a lease that lapsed on the last attempt. A runner claims the
+failing job, under a lease, runs `~failed` and settles the job in the same
+transaction. If the runner dies first, another settles it. If `~failed`
+answers `Retry`, `Retry_in` or raises, its write is rolled back and it is
+run again later, the job failing until it commits; `Discard` settles the
+job with nothing written, the application's own word that none is owed.
+Without `~failed` a failing job settles as soon as a runner claims it.
+
+Both are optional, and a handler without them reads as it always did. Each
+write's connection is the runner's own, on the database the runner was
+given, so the tables it writes are there.
+
 ## At least once
 
-What a job runs is at least once and finished once. A handler whose effect
-must happen once is idempotent, or keyed by the job -- as the handler above
+What a job runs is at least once and finished once. A write made with
+`~completed` or `~failed` happens once; any other effect a handler has that must happen
+once is idempotent, or keyed by the job -- as the handler above
 gives the mail service the job's id, so a receipt sent twice is one.

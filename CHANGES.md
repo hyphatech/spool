@@ -1,5 +1,36 @@
 # Changes
 
+## 0.8.0 (2026-12-04)
+
+- Breaking: a job waited for is kept while anything waits for it, so a
+  wait never counts a job gone as completed. `enqueue_after` refuses an id
+  the table does not hold with `` `Unknown_jobs ``, where the waiting job
+  once ran at once; `delete` answers `false` for a job something waits for;
+  pruning and a kind that keeps none keep its row. A migration adds the
+  reference, dropping waits on jobs already gone.
+- A job enqueued to wait for one that ended as it was enqueued learns how
+  it ended: before, it could stay blocked for good.
+- `cancel` cancels a blocked job, and what waits on it; before, it did
+  nothing and answered `false`.
+- `Spool.handle ~completed ~failed`: what the application records of how a
+  job ended, written in the transaction that ends it, so the job and the
+  record commit together or not at all (#6). `~completed` is given the
+  work's answer under the job's lease; `~failed` is given how it ended --
+  `Spool.Ending.t`, `Exhausted`, `Discarded`, `Expired` or `Cancelled` --
+  once, whichever way it failed and in whichever process.
+- Breaking: a job that fails is `Failing` until a runner runs its kind's
+  `~failed` and settles it as `Discarded` or `Cancelled`; one whose
+  callback fails stays failing and is tried again. `info.ending` says how
+  it ended. `cancel` makes a job failing, not cancelled; `retry` takes a
+  settled job alone; `delete` takes a settled job alone, where it once
+  took a waiting one; `drain` answers each step, `Failing` among them; and
+  `counts ~finished:false` counts the failing. A migration adds the state
+  and the `ending` column, filling it in for jobs already ended.
+- `enqueue_after ~until:All_ended`: a job that runs once every job it
+  waits for has ended, however -- a batch's last step -- after each failed
+  one's `~failed` has committed.
+- The dashboard shows the failing state, its count, and how a job ended.
+
 ## 0.7.2 (2026-12-03)
 
 - Every package installs the documentation for agents, `llms.txt` and every

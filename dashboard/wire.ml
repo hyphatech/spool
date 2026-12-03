@@ -42,13 +42,21 @@ let id_json =
       | None -> Error "A job's id is a number written in digits.")
     ~print:Spool.Id.to_string Wiretype.string
 
-type state = Available | Blocked | Running | Completed | Discarded | Cancelled
+type state =
+  | Available
+  | Blocked
+  | Running
+  | Failing
+  | Completed
+  | Discarded
+  | Cancelled
 [@@deriving wiretype]
 
 let state : Spool.state -> state = function
   | Available -> Available
   | Blocked -> Blocked
   | Running -> Running
+  | Failing -> Failing
   | Completed -> Completed
   | Discarded -> Discarded
   | Cancelled -> Cancelled
@@ -57,8 +65,18 @@ let of_state : state -> Spool.state = function
   | Available -> Available
   | Blocked -> Blocked
   | Running -> Running
+  | Failing -> Failing
   | Completed -> Completed
   | Discarded -> Discarded
+  | Cancelled -> Cancelled
+
+type ending = Exhausted | Discarded | Expired | Cancelled
+[@@deriving wiretype]
+
+let ending : Spool.Ending.t -> ending = function
+  | Exhausted -> Exhausted
+  | Discarded -> Discarded
+  | Expired -> Expired
   | Cancelled -> Cancelled
 
 type ended = Done | Failed | Either [@@deriving wiretype]
@@ -92,6 +110,7 @@ type job = {
   inserted_at : Ptime.t;
   finished_at : Ptime.t option;
   last_error : string option;
+  ending : ending option;
   in_minute : moment option;
 }
 [@@deriving wiretype]
@@ -111,7 +130,8 @@ let moment ~from ~until ~ended (i : Spool.info) =
         let discarded =
           match i.state with
           | Discarded -> n = last
-          | Available | Blocked | Running | Completed | Cancelled -> false
+          | Available | Blocked | Running | Failing | Completed | Cancelled ->
+              false
         in
         ( n + 1,
           if within f.at then
@@ -128,7 +148,9 @@ let moment ~from ~until ~ended (i : Spool.info) =
   let completed =
     match (i.state, i.finished_at) with
     | Completed, Some at -> within at
-    | (Available | Blocked | Running | Completed | Discarded | Cancelled), _ ->
+    | ( ( Available | Blocked | Running | Failing | Completed | Discarded
+        | Cancelled ),
+        _ ) ->
         false
   in
   let completion =
@@ -157,6 +179,7 @@ let job ?minute (i : Spool.info) =
     finished_at = i.finished_at;
     last_error =
       List.fold_left (fun _ (f : Spool.failed) -> Some f.reason) None i.errors;
+    ending = Option.map ending i.ending;
     in_minute =
       Option.bind minute (fun (from, until, ended) ->
           moment ~from ~until ~ended i);
@@ -206,6 +229,7 @@ type queue_count = {
   available : int;
   blocked : int;
   running : int;
+  failing : int;
 }
 [@@deriving wiretype]
 
@@ -215,6 +239,7 @@ let queue_counts rows =
     | Available -> { c with available = c.available + n }
     | Blocked -> { c with blocked = c.blocked + n }
     | Running -> { c with running = c.running + n }
+    | Failing -> { c with failing = c.failing + n }
     | Completed | Discarded | Cancelled -> c
   in
   let by_queue =
@@ -223,7 +248,8 @@ let queue_counts rows =
         let c =
           match List.assoc_opt queue acc with
           | Some c -> c
-          | None -> { queue; available = 0; blocked = 0; running = 0 }
+          | None ->
+              { queue; available = 0; blocked = 0; running = 0; failing = 0 }
         in
         (queue, add c st n) :: List.remove_assoc queue acc)
       [] rows

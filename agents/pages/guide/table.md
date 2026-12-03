@@ -68,7 +68,7 @@ let () =
 
 ## States
 
-Six states, and the rest derived: *scheduled* is `available` with a later
+Seven states, and the rest derived: *scheduled* is `available` with a later
 `scheduled_at`, *retrying* is `available` with an attempt made.
 
 | State | What it means |
@@ -76,9 +76,10 @@ Six states, and the rest derived: *scheduled* is `available` with a later
 | `available` | waiting, or scheduled, or to be retried |
 | `blocked` | waiting for jobs it was enqueued after |
 | `running` | claimed by a runner, under its lease |
+| `failing` | ended without completing, as `ending` says, until a runner settles it |
 | `completed` | its handler answered `Ok` |
-| `discarded` | failed on its last attempt, expired, or given up |
-| `cancelled` | cancelled by an operator |
+| `discarded` | failed other than by cancelling, and settled |
+| `cancelled` | cancelled, or what it waited for failed, and settled |
 
 ## Columns
 
@@ -88,7 +89,9 @@ Six states, and the rest derived: *scheduled* is `available` with a later
 | `kind` | What runs it: a kind's name, its identity, so a changed payload shape is a new kind. |
 | `payload` | What the job is given: an object, as its kind's description wrote it. |
 | `priority` | 0 to 9, 0 first: before the instant and the order of enqueueing. |
-| `state` | One of the six above. |
+| `state` | One of the seven above. |
+| `ending` | How it ended without completing: `exhausted`, `discarded`, `expired` or `cancelled`. |
+| `waits_until` | What a blocked job waits for of the jobs it waits for: every one `completed`, or every one `ended`. |
 | `attempt` | Attempts begun: raised by the claim, so a job that kills its process uses one. |
 | `max_attempts` | Its kind's attempts, when it was written. |
 | `scheduled_at` | When it may run next. |
@@ -336,4 +339,70 @@ comment on column spool_jobs.sensitive is 'Whether its kind keeps its payload fr
 -- reads, a failure's job being scheduled or finished at or after it.
 
 create index spool_jobs_scheduled on spool_jobs (scheduled_at);
+```
+
+```sql title="migrations/20261203000000_reference_waited_for_jobs.sql"
+-- reference_waited_for_jobs: a job something waits for stays until nothing
+-- does, so how it ended is its own row's state, never guessed from its
+-- absence.
+
+-- A wait on a job already gone was counted completed: it is dropped, and a
+-- job that waited on nothing else not completed is released.
+delete from spool_dependencies d
+  where not exists (select 1 from spool_jobs j where j.id = d.on_job);
+
+update spool_jobs j set state = 'available'
+  where j.state = 'blocked'
+    and not exists (select 1 from spool_dependencies d
+      join spool_jobs o on o.id = d.on_job
+      where d.job = j.id and o.state <> 'completed');
+
+alter table spool_dependencies
+  add constraint spool_dependencies_on_job
+  foreign key (on_job) references spool_jobs (id);
+
+comment on table spool_dependencies is 'A job waiting for another: its job blocked until every on_job completed, and cancelled once one cannot.';
+comment on column spool_dependencies.on_job is 'The job waited for, which is kept while this row is: pruned, deleted or emptied only once nothing waits for it.';
+```
+
+```sql title="migrations/20261204000000_end_jobs_through_failing.sql"
+-- end_jobs_through_failing: a job that ends without completing names how
+-- it ended, and passes through failing, where a runner runs its kind's
+-- failed callback and settles it, the write and the settling in one
+-- transaction; and a job may wait for others to end, however they end.
+
+alter table spool_jobs drop constraint spool_jobs_state;
+alter table spool_jobs add constraint spool_jobs_state check (state in
+  ('available', 'blocked', 'running', 'failing', 'completed', 'discarded',
+   'cancelled'));
+
+alter table spool_jobs
+  add column ending text,
+  add column waits_until text not null default 'completed',
+  add constraint spool_jobs_ending check
+    (ending in ('exhausted', 'discarded', 'expired', 'cancelled')),
+  add constraint spool_jobs_waits_until check
+    (waits_until in ('completed', 'ended'));
+
+-- How each job already ended, from what its errors say.
+update spool_jobs set ending = case
+    when state = 'cancelled' then 'cancelled'
+    when errors -> -1 ->> 'reason' = 'expired' then 'expired'
+    when attempt >= max_attempts then 'exhausted'
+    else 'discarded' end
+  where state in ('discarded', 'cancelled');
+
+alter table spool_jobs
+  add constraint spool_jobs_ended check
+    (state not in ('failing', 'discarded', 'cancelled') or ending is not null),
+  add constraint spool_jobs_ending_state check
+    (ending is null or state in ('failing', 'running', 'discarded', 'cancelled'));
+
+drop index spool_jobs_due;
+create index spool_jobs_due on spool_jobs (queue, priority, scheduled_at, id)
+  where state in ('available', 'failing');
+
+comment on column spool_jobs.state is 'available, blocked, running, failing, completed, discarded or cancelled: failing is a job ended without completing whose failed callback has not yet been run and committed.';
+comment on column spool_jobs.ending is 'How a job ended without completing: exhausted, discarded, expired or cancelled; set as it fails, kept while its failed callback runs and after it settles.';
+comment on column spool_jobs.waits_until is 'What a blocked job waits for of the jobs it waits for: every one completed, or every one ended, however.';
 ```

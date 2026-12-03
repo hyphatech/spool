@@ -15,11 +15,11 @@ REFERENCE = spool spool-dashboard odoc.support
 LOCAL = --ignore-constraints-on=deps-of-spool
 
 .DEFAULT_GOAL := help
-.PHONY: help setup build test lint fmt dashboard dashboard-check docs docs-serve db db-down release
+.PHONY: help setup build test lint fmt dashboard dashboard-check dashboard-serve docs docs-serve db db-down release
 
 help: ## list targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
-	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'
+	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 setup: ## create the switch and install dependencies
 	@podman compose version >/dev/null 2>&1 || echo "The tests need podman compose."
@@ -61,6 +61,12 @@ dashboard-check: dashboard
 	  && test -z "$$(git ls-files --others --exclude-standard -- dashboard/assets)" \
 	  || { git status --short -- dashboard/assets; \
 	       echo "dashboard/assets is not the build of dashboard/web: run make dashboard and commit it."; exit 1; }
+
+# The dashboard's example on the test database, spool's tables migrated
+# into it first, as an application's deploy migrates them.
+dashboard-serve: db ## serve the dashboard's example at localhost:4400/spool
+	$(OPAM) rowtype-migrate up --url $(PG_TEST_URL) --source spool=migrations --dir examples/migrations
+	DATABASE_URL=$(PG_TEST_URL) $(OPAM) dune exec examples/dashboard.exe
 
 docs/node_modules: docs/package.json docs/bun.lock
 	cd docs && bun install --frozen-lockfile

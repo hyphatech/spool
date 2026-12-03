@@ -81,12 +81,20 @@ let named t sql =
 (* ------------------------------------------------------------------ *)
 (* States *)
 
-type state = Available | Blocked | Running | Completed | Discarded | Cancelled
+type state =
+  | Available
+  | Blocked
+  | Running
+  | Failing
+  | Completed
+  | Discarded
+  | Cancelled
 
 let state_to_string = function
   | Available -> "available"
   | Blocked -> "blocked"
   | Running -> "running"
+  | Failing -> "failing"
   | Completed -> "completed"
   | Discarded -> "discarded"
   | Cancelled -> "cancelled"
@@ -95,12 +103,38 @@ let state_of_string = function
   | "available" -> Ok Available
   | "blocked" -> Ok Blocked
   | "running" -> Ok Running
+  | "failing" -> Ok Failing
   | "completed" -> Ok Completed
   | "discarded" -> Ok Discarded
   | "cancelled" -> Ok Cancelled
   | other -> Error (Printf.sprintf "%S is no job's state" other)
 
 let state_ty = S.parse S.text ~parse:state_of_string ~print:state_to_string
+
+module Ending = struct
+  type t = Exhausted | Discarded | Expired | Cancelled
+
+  let to_string = function
+    | Exhausted -> "exhausted"
+    | Discarded -> "discarded"
+    | Expired -> "expired"
+    | Cancelled -> "cancelled"
+
+  let of_string = function
+    | "exhausted" -> Ok Exhausted
+    | "discarded" -> Ok Discarded
+    | "expired" -> Ok Expired
+    | "cancelled" -> Ok Cancelled
+    | other -> Error (Printf.sprintf "%S is no job's ending" other)
+end
+
+let ending_ty = S.parse S.text ~parse:Ending.of_string ~print:Ending.to_string
+
+type until = All_completed | All_ended
+
+let until_to_string = function
+  | All_completed -> "completed"
+  | All_ended -> "ended"
 
 type failed = { attempt : int; at : Ptime.t; reason : string }
 
@@ -151,8 +185,11 @@ let stat_outcome_ty =
 (* ------------------------------------------------------------------ *)
 (* Statements *)
 
-(* A claimed row: id, kind, payload, attempt, attempts allowed, enqueued. *)
-type claimed = int * string * string * int * int * Ptime.t
+(* A claimed row: id, kind, payload, attempt, attempts allowed, enqueued,
+   and, for a job ended without completing, how it ended and the reason
+   its errors last gave. *)
+type claimed =
+  int * string * string * int * int * Ptime.t * Ending.t option * string option
 
 (* An instant written into the errors column, in whole epoch milliseconds,
    rounded toward the past. *)
@@ -164,6 +201,23 @@ let millis_of param =
 let appended =
   "errors || jsonb_build_array(jsonb_build_object('attempt', attempt, 'at', "
   ^ millis_of "$5" ^ ", 'reason', $6::text))"
+
+(* A job's row as every read returns it: its columns, its payload where its
+   kind is not sensitive, and how it ended. *)
+type job_row =
+  (int
+  * string
+  * string
+  * state
+  * int
+  * int
+  * int
+  * Ptime.t
+  * Ptime.t
+  * Ptime.t option
+  * string)
+  * string option
+  * Ending.t option
 
 type statements = {
   insert :
@@ -208,50 +262,21 @@ type statements = {
       * Ptime.t option
       * Ptime.t
       * string option
-      * bool,
+      * bool
+      * string,
       int )
     S.statement;
   add_dependencies : (int * int list, unit) S.statement;
   dependency_states : (int list, (int * state) list) S.statement;
   release : (int, string option) S.statement;
   unblock : (int, string list) S.statement;
-  cancel_dependents : (int * Ptime.t * string, int) S.statement;
+  cancel_dependents : (int * Ptime.t * string, string list) S.statement;
   linked : (int, int list) S.statement;
   edges : (int list, (int * int) list) S.statement;
-  find_many :
-    ( int list,
-      ((int
-       * string
-       * string
-       * state
-       * int
-       * int
-       * int
-       * Ptime.t
-       * Ptime.t
-       * Ptime.t option
-       * string)
-      * string option)
-      list )
-    S.statement;
+  find_many : (int list, job_row list) S.statement;
   copy : (int * Ptime.t, (int * string) option) S.statement;
   notify : (string * string, unit) S.statement;
-  find :
-    ( int,
-      ((int
-       * string
-       * string
-       * state
-       * int
-       * int
-       * int
-       * Ptime.t
-       * Ptime.t
-       * Ptime.t option
-       * string)
-      * string option)
-      option )
-    S.statement;
+  find : (int, job_row option) S.statement;
   counts : (unit, (string * state * int) list) S.statement;
   counts_unfinished : (unit, (string * state * int) list) S.statement;
   jobs :
@@ -263,21 +288,9 @@ type statements = {
       * string option
       * Ptime.t option
       * Ptime.t option,
-      ((int
-       * string
-       * string
-       * state
-       * int
-       * int
-       * int
-       * Ptime.t
-       * Ptime.t
-       * Ptime.t option
-       * string)
-      * string option)
-      list )
+      job_row list )
     S.statement;
-  cancel : (int * Ptime.t, int) S.statement;
+  cancel : (int * Ptime.t, string option) S.statement;
   waiting_key : (int, int option) S.statement;
   revive : (int * Ptime.t, string option) S.statement;
   claim :
@@ -291,6 +304,9 @@ type statements = {
   again : (int * string * int * Ptime.t * Ptime.t * string, int) S.statement;
   give_up : (int * string * int * Ptime.t * Ptime.t * string, int) S.statement;
   discard : (int * string * int * Ptime.t * Ptime.t * string, int) S.statement;
+  settle : (int * string * int * Ptime.t * string option, int) S.statement;
+  fail_again :
+    (int * string * int * Ptime.t * Ptime.t * string, int) S.statement;
   put_back : (string * Ptime.t * int list, int) S.statement;
   rescue : (Ptime.t, (int * state) list) S.statement;
   delete : (int, state option) S.statement;
@@ -433,14 +449,15 @@ let make t =
       S.find
         ~params:
           S.(
-            t10 text text text int int instant (opt instant) instant (opt text)
-              bool)
+            t11 text text text int int instant (opt instant) instant (opt text)
+              bool text)
         ~row:S.int
         (q
            {|insert into {t} (queue, kind, payload, priority, state, attempt,
      max_attempts, scheduled_at, expires_at, inserted_at, errors, partition_key,
-     sensitive)
-   values ($1, $2, $3::jsonb, $4, 'blocked', 0, $5, $6, $7, $8, '[]', $9, $10)
+     sensitive, waits_until)
+   values ($1, $2, $3::jsonb, $4, 'blocked', 0, $5, $6, $7, $8, '[]', $9, $10,
+     $11)
    returning id|});
     add_dependencies =
       S.exec
@@ -451,10 +468,9 @@ let make t =
       S.list
         ~params:S.(array int)
         ~row:S.(t2 int state_ty)
-        (q "select id, state from {t} where id = any($1)");
-    (* A blocked job is waiting while one job it waits for is there and not
-       completed: one gone was completed by a kind that keeps none, or
-       pruned after it completed. *)
+        (q "select id, state from {t} where id = any($1) order by id for share");
+    (* A blocked job is released once every job it waits for has come to
+       what it waits for: completed, or ended however it ended. *)
     release =
       S.find_opt ~params:S.int ~row:S.text
         (q
@@ -462,7 +478,9 @@ let make t =
    where j.id = $1 and j.state = 'blocked'
      and not exists (select 1 from spool_dependencies d
        join {t} o on o.id = d.on_job
-       where d.job = j.id and o.state <> 'completed')
+       where d.job = j.id and case when j.waits_until = 'ended'
+         then o.state not in ('completed', 'discarded', 'cancelled')
+         else o.state <> 'completed' end)
    returning queue|});
     unblock =
       S.list ~params:S.int ~row:S.text
@@ -472,24 +490,31 @@ let make t =
      and j.id in (select job from spool_dependencies where on_job = $1)
      and not exists (select 1 from spool_dependencies d
        join {t} o on o.id = d.on_job
-       where d.job = j.id and o.state <> 'completed')
+       where d.job = j.id and case when j.waits_until = 'ended'
+         then o.state not in ('completed', 'discarded', 'cancelled')
+         else o.state <> 'completed' end)
    returning queue|});
-    (* Every blocked job that waits on it, however far down, cancelled,
-       saying which job ended and how. *)
+    (* Every blocked job that waits on it to complete, however far down,
+       failing as cancelled, saying which job ended and how; one that waits
+       for it to end, however, waits on, and is released once it settles. *)
     cancel_dependents =
-      S.exec_count
+      S.list
         ~params:S.(t3 int instant text)
+        ~row:S.text
         (q
            ({|with recursive doomed(id) as (
-     select job from spool_dependencies where on_job = $1
+     select d.job from spool_dependencies d join {t} w on w.id = d.job
+       where d.on_job = $1 and w.waits_until = 'completed'
      union
-     select d.job from spool_dependencies d join doomed on d.on_job = doomed.id)
-   update {t} set state = 'cancelled', finished_at = $2,
+     select d.job from spool_dependencies d join doomed on d.on_job = doomed.id
+       join {t} w on w.id = d.job where w.waits_until = 'completed')
+   update {t} set state = 'failing', ending = 'cancelled', scheduled_at = $2,
      errors = errors || jsonb_build_array(jsonb_build_object('attempt',
        attempt, 'at', |}
           ^ millis_of "$2"
           ^ {|, 'reason', 'job ' || $1 || ' it waits for ' || $3))
-   where id in (select id from doomed) and state = 'blocked'|}
+   where id in (select id from doomed) and state = 'blocked'
+   returning queue|}
            ));
     linked =
       S.list ~params:S.int ~row:S.int
@@ -510,14 +535,14 @@ let make t =
         ~params:S.(array int)
         ~row:
           S.(
-            t2
+            t3
               (t11 int text text state_ty int int int instant instant
                  (opt instant) text)
-              (opt text))
+              (opt text) (opt ending_ty))
         (q
            {|select id, queue, kind, state, priority, attempt, max_attempts,
      scheduled_at, inserted_at, finished_at, errors::text,
-     case when sensitive then null else payload::text end
+     case when sensitive then null else payload::text end, ending
    from {t} where id = any($1) order by id|});
     (* A job's copy: its kind, queue, payload and settings, waiting now from
        its first attempt, with no key and nothing it waits for, since what
@@ -538,14 +563,14 @@ let make t =
       S.find_opt ~params:S.int
         ~row:
           S.(
-            t2
+            t3
               (t11 int text text state_ty int int int instant instant
                  (opt instant) text)
-              (opt text))
+              (opt text) (opt ending_ty))
         (q
            {|select id, queue, kind, state, priority, attempt, max_attempts,
      scheduled_at, inserted_at, finished_at, errors::text,
-     case when sensitive then null else payload::text end
+     case when sensitive then null else payload::text end, ending
    from {t} where id = $1|});
     (* Newest first, a page at a time from below an id, each filter by a
        column an index leads with. *)
@@ -557,14 +582,14 @@ let make t =
               (opt instant) (opt instant))
         ~row:
           S.(
-            t2
+            t3
               (t11 int text text state_ty int int int instant instant
                  (opt instant) text)
-              (opt text))
+              (opt text) (opt ending_ty))
         (q
            ({|select id, queue, kind, state, priority, attempt, max_attempts,
      scheduled_at, inserted_at, finished_at, errors::text,
-     case when sensitive then null else payload::text end
+     case when sensitive then null else payload::text end, ending
    from {t}
    where ($1::text is null or state = $1) and ($2::text is null or queue = $2)
      and ($3::text is null or kind = $3) and ($4::bigint is null or id < $4)
@@ -592,15 +617,20 @@ let make t =
         ~row:S.(t3 text state_ty int)
         (q
            {|select queue, state, count(*)::integer from {t}
-   where state in ('available', 'blocked', 'running')
+   where state in ('available', 'blocked', 'running', 'failing')
    group by queue, state order by queue, state|});
+    (* A job not yet ended fails as cancelled, its failed callback still to
+       run; a running one's runner finds its lease gone at its next renewal. *)
     cancel =
-      S.exec_count
+      S.find_opt
         ~params:S.(t2 int instant)
+        ~row:S.text
         (q
-           {|update {t} set state = 'cancelled', finished_at = $2, runner = null,
-     lease_ends_at = null
-   where id = $1 and state in ('available', 'running')|});
+           {|update {t} set state = 'failing', ending = 'cancelled',
+     scheduled_at = $2, runner = null, lease_ends_at = null
+   where id = $1 and state in ('available', 'blocked', 'running')
+     and ending is null
+   returning queue|});
     waiting_key =
       S.find_opt ~params:S.int ~row:S.int
         (q
@@ -614,35 +644,41 @@ let make t =
         ~row:S.text
         (q
            {|update {t} j set attempt = 0, scheduled_at = $2, finished_at = null,
+     ending = null,
      state = case when exists (select 1 from spool_dependencies d
        join {t} o on o.id = d.on_job
-       where d.job = j.id and o.state <> 'completed')
+       where d.job = j.id and case when j.waits_until = 'ended'
+         then o.state not in ('completed', 'discarded', 'cancelled')
+         else o.state <> 'completed' end)
      then 'blocked' else 'available' end
    where id = $1 and state in ('discarded', 'cancelled')
    returning queue|});
     claim =
       S.list
         ~params:S.(t6 text instant instant text (array text) int)
-        ~row:S.(t6 int text text int int instant)
+        ~row:S.(t8 int text text int int instant (opt ending_ty) (opt text))
         (q
-           {|update {t} set state = 'running', runner = $1, attempt = attempt + 1,
+           {|update {t} set state = 'running', runner = $1,
+     attempt = case when state = 'failing' then attempt else attempt + 1 end,
      attempted_at = $2, lease_ends_at = $3
    where id in (
      select id from {t}
-     where queue = $4 and state = 'available' and scheduled_at <= $2
-       and (expires_at is null or expires_at > $2) and kind = any($5)
+     where queue = $4 and scheduled_at <= $2 and kind = any($5)
+       and (state = 'failing' or (state = 'available'
+         and (expires_at is null or expires_at > $2)))
        and not exists (select 1 from spool_queues where name = $4 and paused)
      order by priority, scheduled_at, id
      limit $6
      for update skip locked)
-   returning id, kind, payload::text, attempt, max_attempts, inserted_at|});
+   returning id, kind, payload::text, attempt, max_attempts, inserted_at,
+     ending, errors -> -1 ->> 'reason'|});
     soonest =
       S.find
         ~params:S.(t2 text instant)
         ~row:S.(opt instant)
         (q
            {|select min(scheduled_at) from {t}
-   where queue = $1 and state = 'available' and scheduled_at > $2|});
+   where queue = $1 and state in ('available', 'failing') and scheduled_at > $2|});
     renew =
       S.list
         ~params:S.(t3 text instant (array int))
@@ -659,14 +695,16 @@ let make t =
      lease_ends_at = null
    where |}
           ^ held));
-    (* A kind that keeps nothing keeps a row whose key still holds, and
-       only that: its payload goes. *)
+    (* A kind that keeps nothing keeps a row whose key still holds, or that
+       a job waits for, and only that: its payload goes. *)
     delete_done =
       S.exec_count
         ~params:S.(t4 int text int instant)
         (q
            ("delete from {t} where " ^ held
-          ^ " and (unique_until is null or unique_until <= $4)"));
+          ^ " and (unique_until is null or unique_until <= $4)\n\
+            \   and not exists (select 1 from spool_dependencies where on_job \
+             = $1)"));
     complete_emptied =
       S.exec_count
         ~params:S.(t4 int text int instant)
@@ -686,8 +724,8 @@ let make t =
       S.exec_count
         ~params:S.(t6 int text int instant instant text)
         (q
-           ({|update {t} set state = 'discarded', finished_at = $4, runner = null,
-     lease_ends_at = null, errors = |}
+           ({|update {t} set state = 'failing', ending = 'exhausted',
+     scheduled_at = $4, runner = null, lease_ends_at = null, errors = |}
           ^ appended ^ " where " ^ held));
     (* A discard is no attempt's failure: what it says is true however long
        the job waits, so the attempt it began is handed back. *)
@@ -695,24 +733,51 @@ let make t =
       S.exec_count
         ~params:S.(t6 int text int instant instant text)
         (q
-           ({|update {t} set state = 'discarded', finished_at = $4, runner = null,
-     lease_ends_at = null, attempt = attempt - 1, errors = |}
+           ({|update {t} set state = 'failing', ending = 'discarded',
+     scheduled_at = $4, runner = null, lease_ends_at = null,
+     attempt = attempt - 1, errors = |}
+          ^ appended ^ " where " ^ held));
+    (* A failed callback run, or none to run: the job settles as how it
+       ended says, under the claim. *)
+    settle =
+      S.exec_count
+        ~params:S.(t5 int text int instant (opt text))
+        (q
+           ({|update {t} set
+     state = case when ending = 'cancelled' then 'cancelled' else 'discarded' end,
+     finished_at = $4, runner = null, lease_ends_at = null,
+     errors = case when $5::text is null then errors
+       else errors || jsonb_build_array(jsonb_build_object('attempt', attempt,
+         'at', |}
+          ^ millis_of "$4" ^ {|, 'reason', $5::text)) end
+   where |} ^ held));
+    (* A failed callback that failed: the job fails on, its callback tried
+       again later, since a job settles only with its callback's write. *)
+    fail_again =
+      S.exec_count
+        ~params:S.(t6 int text int instant instant text)
+        (q
+           ({|update {t} set state = 'failing', scheduled_at = $4, runner = null,
+     lease_ends_at = null, errors = |}
           ^ appended ^ " where " ^ held));
     put_back =
       S.exec_count
         ~params:S.(t3 text instant (array int))
         (q
-           {|update {t} set state = 'available', attempt = attempt - 1,
-     scheduled_at = $2, runner = null, lease_ends_at = null
+           {|update {t} set scheduled_at = $2,
+     attempt = case when ending is null then attempt - 1 else attempt end,
+     state = case when ending is null then 'available' else 'failing' end,
+     runner = null, lease_ends_at = null
    where runner = $1 and state = 'running' and id = any($3)|});
     rescue =
       S.list ~params:S.instant
         ~row:S.(t2 int state_ty)
         (q
            ({|update {t} set
-     state = case when attempt >= max_attempts then 'discarded'
-                  else 'available' end,
-     finished_at = case when attempt >= max_attempts then $1 end,
+     state = case when ending is not null or attempt >= max_attempts
+                  then 'failing' else 'available' end,
+     ending = case when ending is null and attempt >= max_attempts
+                   then 'exhausted' else ending end,
      scheduled_at = $1, runner = null, lease_ends_at = null,
      errors = errors || jsonb_build_array(jsonb_build_object('attempt',
        attempt, 'at', |}
@@ -724,8 +789,11 @@ let make t =
     delete =
       S.find_opt ~params:S.int ~row:state_ty
         (q
-           "delete from {t} where id = $1 and state <> 'running' returning \
-            state");
+           "delete from {t} where id = $1\n\
+           \   and state in ('completed', 'discarded', 'cancelled')\n\
+           \   and not exists (select 1 from spool_dependencies where on_job = \
+            $1)\n\
+           \   returning state");
     name_queues =
       S.exec
         ~params:S.(t2 (array text) instant)
@@ -780,7 +848,7 @@ let make t =
           S.(
             t10 text instant instant text (array text) int (opt int) (opt int)
               instant bool)
-        ~row:S.(t6 int text text int int instant)
+        ~row:S.(t8 int text text int int instant (opt ending_ty) (opt text))
         (q
            {|with
    running as (
@@ -803,8 +871,9 @@ let make t =
      left join running r on r.p = d.p
      left join started s on s.p = d.p
      left join spool_partitions w on w.queue = $4 and w.partition_key = d.p
-     where j.queue = $4 and j.state = 'available' and j.scheduled_at <= $2
-       and (j.expires_at is null or j.expires_at > $2) and j.kind = any($5)),
+     where j.queue = $4 and j.scheduled_at <= $2 and j.kind = any($5)
+       and (j.state = 'failing' or (j.state = 'available'
+         and (j.expires_at is null or j.expires_at > $2)))),
    chosen as (
      select id, p from due
      where ($7::integer is null or turn <= $7::integer - running)
@@ -812,10 +881,12 @@ let make t =
      order by turn, claimed_at nulls first, priority, scheduled_at, id
      limit $6),
    claimed as (
-     update {t} set state = 'running', runner = $1, attempt = attempt + 1,
+     update {t} set state = 'running', runner = $1,
+     attempt = case when state = 'failing' then attempt else attempt + 1 end,
        attempted_at = $2, lease_ends_at = $3
      where id in (select id from chosen)
-     returning id, kind, payload::text, attempt, max_attempts, inserted_at),
+     returning id, kind, payload::text, attempt, max_attempts, inserted_at,
+       ending, errors -> -1 ->> 'reason' as reason),
    counted as (
      insert into spool_starts (queue, partition_key, at)
      select $4, c.p, $2 from chosen c where $8::integer is not null),
@@ -824,7 +895,8 @@ let make t =
      select distinct $4, c.p, $2::timestamptz from chosen c where $10
      on conflict (queue, partition_key)
        do update set claimed_at = excluded.claimed_at)
- select id, kind, payload, attempt, max_attempts, inserted_at from claimed|});
+ select id, kind, payload, attempt, max_attempts, inserted_at, ending, reason
+ from claimed|});
     prune_partitions =
       S.exec ~params:S.instant
         "delete from spool_partitions where claimed_at < $1";
@@ -920,7 +992,8 @@ let make t =
     expire =
       S.list ~params:S.instant ~row:S.int
         (q
-           ({|update {t} set state = 'discarded', finished_at = $1,
+           ({|update {t} set state = 'failing', ending = 'expired',
+     scheduled_at = $1,
      errors = errors || jsonb_build_array(jsonb_build_object('attempt',
        attempt, 'at', |}
           ^ millis_of "$1"
@@ -935,7 +1008,8 @@ let make t =
            {|delete from {t}
    where ((state = 'completed' and finished_at < $1)
        or (state in ('discarded', 'cancelled') and finished_at < $2))
-     and (unique_until is null or unique_until <= $3)|});
+     and (unique_until is null or unique_until <= $3)
+     and not exists (select 1 from spool_dependencies d where d.on_job = {t}.id)|});
   }
 
 (* The table is spool's, made by its own migrations, which name it. *)
@@ -980,6 +1054,8 @@ let statements =
       Any s.again;
       Any s.give_up;
       Any s.discard;
+      Any s.settle;
+      Any s.fail_again;
       Any s.put_back;
       Any s.rescue;
       Any s.expire;
@@ -1211,6 +1287,7 @@ type info = {
   finished_at : Ptime.t option;
   errors : failed list;
   payload : string option;
+  ending : Ending.t option;
 }
 
 let info_of_row
@@ -1225,7 +1302,8 @@ let info_of_row
         inserted_at,
         finished_at,
         errors ),
-      payload ) =
+      payload,
+      ending ) =
   match Wiretype.decode errors_json errors with
   | Error problems ->
       Error
@@ -1247,6 +1325,7 @@ let info_of_row
           finished_at;
           errors;
           payload;
+          ending;
         }
 
 let find conn id =
@@ -1257,13 +1336,24 @@ let find conn id =
       let* info = info_of_row row in
       Ok (Some info)
 
-(* What waits on a job that ended otherwise than completed, cancelled with
-   it, saying how. *)
+(* What waits on a job's completion, when it fails, cancelled with it,
+   saying how, and told to its queues, since each is a failing job a runner
+   settles. *)
 let doom conn ~now id how =
-  let* n = Pg.run conn the_table.s.cancel_dependents (id, now, how) in
-  if n > 0 then
-    Log.warn (fun m -> m "%d jobs waiting on job %d cancelled: it %s" n id how);
-  Ok ()
+  let t = the_table in
+  let* queues = Pg.run conn t.s.cancel_dependents (id, now, how) in
+  match queues with
+  | [] -> Ok ()
+  | _ :: _ ->
+      Log.warn (fun m ->
+          m "%d jobs waiting on job %d cancelled: it %s" (List.length queues) id
+            how);
+      List.fold_left
+        (fun acc queue ->
+          let* () = acc in
+          Pg.run conn t.s.notify (t.name, queue))
+        (Ok ())
+        (List.sort_uniq String.compare queues)
 
 (* What waits on a job that completed, released where nothing else it waits
    for is left, its queues told. *)
@@ -1277,8 +1367,8 @@ let release_dependents conn id =
     (Ok ())
     (List.sort_uniq String.compare queues)
 
-let enqueue_after ?at ?after ?priority ?expires_at conn ~now ~waits_for
-    (kind : _ Kind.t) payload =
+let enqueue_after ?at ?after ?priority ?expires_at ?(until = All_completed) conn
+    ~now ~waits_for (kind : _ Kind.t) payload =
   let t = the_table in
   let priority = Option.value priority ~default:kind.priority in
   if priority < 0 || priority > 9 then Error (`Bad_priority priority)
@@ -1288,42 +1378,55 @@ let enqueue_after ?at ?after ?priority ?expires_at conn ~now ~waits_for
         (fun m -> `Unencodable m)
         (Wiretype.encode kind.payload payload)
     in
-    let* id =
-      Pg.run conn t.s.insert_blocked
-        ( kind.queue,
-          kind.name,
-          text,
-          priority,
-          kind.max_attempts,
-          scheduled ~now ~at ~after,
-          expires_at,
-          now,
-          Option.map (fun f -> f payload) kind.partition,
-          kind.sensitive )
-    in
-    let* () = Pg.run conn t.s.add_dependencies (id, waits_for) in
+    (* Read under a share lock, so a job waited for ends before this
+       transaction, and is seen ended, or after it, and sees the wait. *)
     let* states = Pg.run conn t.s.dependency_states waits_for in
-    let ended =
-      List.find_map
-        (fun (on, (st : state)) ->
-          match st with
-          | Discarded -> Some (on, "was discarded")
-          | Cancelled -> Some (on, "was cancelled")
-          | Available | Blocked | Running | Completed -> None)
-        states
-    in
-    let* () =
-      match ended with
-      | Some (on, how) ->
-          let* _ = Pg.run conn t.s.cancel_dependents (on, now, how) in
-          Ok ()
-      | None -> (
-          let* released = Pg.run conn t.s.release id in
-          match released with
-          | Some queue -> Pg.run conn t.s.notify (t.name, queue)
-          | None -> Ok ())
-    in
-    Ok id
+    let found = Hashtbl.create (List.length states) in
+    List.iter (fun (on, _) -> Hashtbl.replace found on ()) states;
+    match List.filter (fun on -> not (Hashtbl.mem found on)) waits_for with
+    | _ :: _ as unknown ->
+        Error (`Unknown_jobs (List.sort_uniq Int.compare unknown))
+    | [] ->
+        let* id =
+          Pg.run conn t.s.insert_blocked
+            ( kind.queue,
+              kind.name,
+              text,
+              priority,
+              kind.max_attempts,
+              scheduled ~now ~at ~after,
+              expires_at,
+              now,
+              Option.map (fun f -> f payload) kind.partition,
+              kind.sensitive,
+              until_to_string until )
+        in
+        let* () = Pg.run conn t.s.add_dependencies (id, waits_for) in
+        (* A job waiting for completion fails with one that has failed
+           already; one waiting for every end has nothing to fail with. *)
+        let failed =
+          match until with
+          | All_ended -> None
+          | All_completed ->
+              List.find_map
+                (fun (on, (st : state)) ->
+                  match st with
+                  | Failing -> Some (on, "failed")
+                  | Discarded -> Some (on, "was discarded")
+                  | Cancelled -> Some (on, "was cancelled")
+                  | Available | Blocked | Running | Completed -> None)
+                states
+        in
+        let* () =
+          match failed with
+          | Some (on, how) -> doom conn ~now on how
+          | None -> (
+              let* released = Pg.run conn t.s.release id in
+              match released with
+              | Some queue -> Pg.run conn t.s.notify (t.name, queue)
+              | None -> Ok ())
+        in
+        Ok id
 
 type workflow = { jobs : info list; edges : (Id.t * Id.t) list }
 
@@ -1377,11 +1480,14 @@ let jobs ?state ?queue ?kind ?finished ?before conn ~limit =
   Ok (List.rev infos)
 
 let cancel conn ~now id =
-  let* n = Pg.run conn the_table.s.cancel (id, now) in
-  if n = 0 then Ok false
-  else
-    let* () = doom conn ~now id "was cancelled" in
-    Ok true
+  let t = the_table in
+  let* cancelled = Pg.run conn t.s.cancel (id, now) in
+  match cancelled with
+  | None -> Ok false
+  | Some queue ->
+      let* () = Pg.run conn t.s.notify (t.name, queue) in
+      let* () = doom conn ~now id "was cancelled" in
+      Ok true
 
 let retry conn ~now id =
   let t = the_table in
@@ -1405,14 +1511,11 @@ let run_again conn ~now id =
       let* () = Pg.run conn t.s.notify (t.name, queue) in
       Ok (Some copy)
 
-let delete conn ~now id =
+(* [now] is kept for the operator's other hands: a delete is refused while a
+   job waits for it, so it ends nothing that would take an instant. *)
+let delete conn ~now:(_ : Ptime.t) id =
   let* deleted = Pg.run conn the_table.s.delete id in
-  match deleted with
-  | None -> Ok false
-  | Some Completed -> Ok true
-  | Some (Available | Blocked | Running | Discarded | Cancelled) ->
-      let* () = doom conn ~now id "was deleted" in
-      Ok true
+  Ok (Option.is_some (deleted : state option))
 
 let us_of span = Int64.unsigned_div (Mtime.Span.to_uint64_ns span) 1000L
 let span_of_us us = Mtime.Span.of_uint64_ns (Int64.mul (Int64.max 0L us) 1000L)
@@ -1618,10 +1721,25 @@ type failure =
   | Retry_in of Mtime.Span.t * string
   | Discard of string
 
-type handler =
-  | Handler : 'a Kind.t * (job -> 'a -> (unit, failure) result) -> handler
+(* A write made in the transaction that ends a job. *)
+type commit = Pg.conn -> (unit, failure) result
 
-let handle kind f = Handler (kind, f)
+type handler =
+  | Handler : {
+      kind : 'a Kind.t;
+      work : job -> 'a -> (commit option, failure) result;
+      failed : (Pg.conn -> 'a -> Ending.t -> (unit, failure) result) option;
+    }
+      -> handler
+
+let handle ?completed ?failed kind work =
+  let work job a =
+    match work job a with
+    | Error failure -> Error failure
+    | Ok r ->
+        Ok (Option.map (fun completed conn -> completed conn a r) completed)
+  in
+  Handler { kind; work; failed }
 
 module Runner = struct
   type refused =
@@ -1772,7 +1890,7 @@ module Runner = struct
     let by_kind = Hashtbl.create 8 in
     let refused =
       List.find_map
-        (fun (Handler (kind, _) as h) ->
+        (fun (Handler { kind; _ } as h) ->
           if Hashtbl.mem by_kind kind.Kind.name then
             Some (Two_handlers kind.name)
           else (
@@ -1859,7 +1977,7 @@ module Runner = struct
                 slots;
                 kinds =
                   List.filter_map
-                    (fun (Handler (k, _)) ->
+                    (fun (Handler { kind = k; _ }) ->
                       if String.equal k.Kind.queue qname then Some k.name
                       else None)
                     handlers;
@@ -1904,10 +2022,13 @@ module Runner = struct
   (* ---------------------------------------------------------------- *)
   (* One attempt *)
 
-  type outcome = Done | Failed of failure | Interrupted of interrupted
+  type outcome =
+    | Done of commit option
+    | Failed of failure
+    | Interrupted of interrupted
 
   let outcome_words = function
-    | Done -> "completed"
+    | Done _ -> "completed"
     | Failed (Retry r) -> "failed, to be retried: " ^ r
     | Failed (Retry_in (after, r)) ->
         Format.asprintf "failed, to be retried in %a: %s" Mtime.Span.pp after r
@@ -1917,8 +2038,8 @@ module Runner = struct
 
   (* The handler, bounded by its kind's timeout, its raise a retry. Run on
      the calling fiber: a runner's own, or the test's in [drain]. *)
-  let run_attempt t (Handler (kind, f))
-      ((id, _, payload, attempt, max_attempts, inserted_at) : claimed) =
+  let run_attempt t (Handler { kind; work; _ })
+      ((id, _, payload, attempt, max_attempts, inserted_at, _, _) : claimed) =
     match Wiretype.decode kind.payload payload with
     | Error problems ->
         Failed
@@ -1930,8 +2051,8 @@ module Runner = struct
         match
           Eio.Time.Timeout.run (Eio.Time.Timeout.v t.clock kind.timeout)
             (fun () ->
-              match f job a with
-              | Ok () -> Ok Done
+              match work job a with
+              | Ok commit -> Ok (Done commit)
               | Error failure -> Ok (Failed failure))
         with
         | Ok o -> o
@@ -1955,7 +2076,8 @@ module Runner = struct
   (* What the attempt came to, written by one statement guarded by the
      claim, and the state it left the job in; [None] where nothing was
      written. *)
-  let finish t (Handler (kind, _)) ~id ~attempt ~max_attempts ~took outcome =
+  let rec finish t (Handler { kind; _ } as h) ~id ~attempt ~max_attempts ~took
+      outcome =
     let now = t.now () in
     let s = t.table.s in
     let run_us = Int64.unsigned_div (Mtime.Span.to_uint64_ns took) 1000L in
@@ -1969,7 +2091,7 @@ module Runner = struct
         let* () =
           match counted with
           | Counted_completed -> release_dependents c id
-          | Counted_discarded -> doom c ~now id "was discarded"
+          | Counted_discarded -> doom c ~now id "failed"
           | Counted_retried -> Ok ()
         in
         Ok n
@@ -1983,13 +2105,42 @@ module Runner = struct
           let* n = Pg.run c st args in
           after_written c counted n)
     in
+    (* The handler's write, made in the transaction that completes its job
+       once the statement guarded by the lease has changed the row, so a
+       runner whose lease was taken makes none; one that fails rolls the
+       completion back with it, and is the attempt's failure. *)
+    let committed commit c n =
+      match commit with
+      | Some write when n > 0 -> (
+          match write c with
+          | Ok () -> Ok n
+          | Error failure -> Error (`Write failure)
+          | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+          | exception e ->
+              let bt = Printexc.get_raw_backtrace () in
+              Log.err (fun m ->
+                  m "%s job %d attempt %d's write raised %s\n%s" kind.name id
+                    attempt (Printexc.to_string e)
+                    (Printexc.raw_backtrace_to_string bt));
+              Error (`Write (Retry (Printexc.exn_slot_name e ^ " raised"))))
+      | Some _ | None -> Ok n
+    in
     let written =
       match outcome with
       | Interrupted _ -> None
-      | Done ->
+      | Done commit ->
           Some
             ( (if kind.keep then
-                 write Counted_completed s.complete (id, t.runner, attempt, now)
+                 use t (fun c ->
+                     let* () =
+                       Pg.run c s.count_attempt
+                         (id, t.runner, attempt, now, Counted_completed, run_us)
+                     in
+                     let* n =
+                       Pg.run c s.complete (id, t.runner, attempt, now)
+                     in
+                     let* n = after_written c Counted_completed n in
+                     committed commit c n)
                else
                  use t (fun c ->
                      let* () =
@@ -2004,19 +2155,20 @@ module Runner = struct
                        else
                          Pg.run c s.complete_emptied (id, t.runner, attempt, now)
                      in
-                     after_written c Counted_completed n)),
+                     let* n = after_written c Counted_completed n in
+                     committed commit c n)),
               Completed )
       | Failed (Discard reason) ->
           Some
             ( write Counted_discarded s.discard
                 (id, t.runner, attempt, now, now, reason),
-              Discarded )
+              Failing )
       | Failed (Retry reason | Retry_in (_, reason))
         when attempt >= max_attempts ->
           Some
             ( write Counted_discarded s.give_up
                 (id, t.runner, attempt, now, now, reason),
-              Discarded )
+              Failing )
       | Failed (Retry reason) ->
           Some
             ( write Counted_retried s.again
@@ -2045,7 +2197,7 @@ module Runner = struct
         (match state with
         | Completed -> Log.info (fun m -> m "%s" (said ()))
         | Available -> Log.warn (fun m -> m "%s" (said ()))
-        | Discarded | Blocked | Running | Cancelled ->
+        | Failing | Discarded | Blocked | Running | Cancelled ->
             Log.err (fun m -> m "%s" (said ())));
         Some state
     | Some (Ok _, _) ->
@@ -2053,9 +2205,130 @@ module Runner = struct
             m "%s; its lease was taken or the job cancelled, so nothing changed"
               (said ()));
         None
-    | Some (Error e, _) ->
+    | Some (Error (`Write failure), _) ->
+        (* Rolled back with its write: the attempt is that failure. *)
+        finish t h ~id ~attempt ~max_attempts ~took (Failed failure)
+    | Some (Error (#Pg.error as e), _) ->
         Log.warn (fun m -> m "%s, and not recorded: %s" (said ()) (words e));
         None
+
+  (* A job that ended without completing, settled: its kind's failed
+     callback writes in the transaction that settles it, once the statement
+     guarded by the claim has changed the row, so the job is discarded or
+     cancelled with the application's write or not at all. A callback that
+     fails is tried again later, the job failing until it commits. *)
+  let settle t (Handler { kind; failed; _ })
+      ((id, _, payload, attempt, _, _, _, _) : claimed) (ending : Ending.t) =
+    let now = t.now () in
+    let s = t.table.s in
+    let settled : state =
+      match ending with
+      | Cancelled -> Cancelled
+      | Exhausted | Discarded | Expired -> Discarded
+    in
+    let settle c reason =
+      let* n = Pg.run c s.settle (id, t.runner, attempt, now, reason) in
+      if n = 0 then Ok n
+      else
+        let* () = release_dependents c id in
+        Ok n
+    in
+    let call f a c =
+      match f c a ending with
+      | Ok () -> Ok ()
+      | Error failure -> Error (`Callback failure)
+      | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+      | exception e ->
+          let bt = Printexc.get_raw_backtrace () in
+          Log.err (fun m ->
+              m "%s job %d's failed callback raised %s\n%s" kind.name id
+                (Printexc.to_string e)
+                (Printexc.raw_backtrace_to_string bt));
+          Error (`Callback (Retry (Printexc.exn_slot_name e ^ " raised")))
+    in
+    let written =
+      match failed with
+      | None -> use t (fun c -> settle c None)
+      | Some f -> (
+          match Wiretype.decode kind.payload payload with
+          | Error problems ->
+              Error
+                (`Callback
+                   (Retry
+                      ("its payload no longer decodes: "
+                      ^ Wiretype.Problem.list_to_string problems)))
+          | Ok a ->
+              use t (fun c ->
+                  let* n = settle c None in
+                  if n = 0 then Ok n
+                  else
+                    let* () = call f a c in
+                    Ok n))
+    in
+    let said what =
+      Format.asprintf "%s job %d, %s, %s" kind.name id (Ending.to_string ending)
+        what
+    in
+    let again reason at =
+      match
+        use t (fun c ->
+            Pg.run c s.fail_again (id, t.runner, attempt, at, now, reason))
+      with
+      | Ok 1 ->
+          Log.warn (fun m ->
+              m "%s"
+                (said
+                   ("its failed callback failed, to be tried again: " ^ reason)));
+          Some Failing
+      | Ok _ -> None
+      | Error e ->
+          Log.warn (fun m ->
+              m "%s"
+                (said
+                   ("its failed callback failed, and not recorded: " ^ words e)));
+          None
+    in
+    match written with
+    | Ok 1 ->
+        Log.info (fun m ->
+            m "%s" (said ("settled as " ^ state_to_string settled)));
+        Some settled
+    | Ok _ ->
+        Log.info (fun m ->
+            m "%s" (said "its claim was taken, so nothing changed"));
+        None
+    | Error (`Callback (Discard reason)) -> (
+        (* The application's own word that nothing is to be written. *)
+        match use t (fun c -> settle c (Some reason)) with
+        | Ok 1 ->
+            Log.warn (fun m ->
+                m "%s"
+                  (said
+                     ("settled as " ^ state_to_string settled
+                    ^ " with nothing written: " ^ reason)));
+            Some settled
+        | Ok _ -> None
+        | Error e ->
+            Log.warn (fun m -> m "%s" (said ("not settled: " ^ words e)));
+            None)
+    | Error (`Callback (Retry reason)) ->
+        again reason (later now (kind.backoff ~attempt))
+    | Error (`Callback (Retry_in (delay, reason))) ->
+        again reason (later now delay)
+    | Error (#Pg.error as e) ->
+        Log.warn (fun m -> m "%s" (said ("not settled: " ^ words e)));
+        None
+
+  (* A claimed row is its job's attempt, or, for a job that ended without
+     completing, its settling. *)
+  let step t h ((id, _, _, attempt, max_attempts, _, ending, _) as row) =
+    match ending with
+    | Some ending -> settle t h row ending
+    | None ->
+        let started = mono t in
+        let outcome = run_attempt t h row in
+        let took = since t started in
+        finish t h ~id ~attempt ~max_attempts ~took outcome
 
   let handler_of t kind = Hashtbl.find_opt t.handlers kind
 
@@ -2095,8 +2368,7 @@ module Runner = struct
                 since,
                 per_partition ))
 
-  let run_claimed t (q : queue) ((id, kind, _, attempt, max_attempts, _) as row)
-      =
+  let run_claimed t (q : queue) ((id, kind, _, _, _, _, _, _) as row) =
     match handler_of t kind with
     | None -> ()
     | Some h ->
@@ -2106,12 +2378,9 @@ module Runner = struct
                Eio.Cancel.sub (fun cc ->
                    Hashtbl.replace t.running id
                      { queue = q.qname; cc; renewed = started };
-                   let outcome = run_attempt t h row in
+                   let stepped = step t h row in
                    Hashtbl.remove t.running id;
-                   let took = since t started in
-                   ignore
-                     (finish t h ~id ~attempt ~max_attempts ~took outcome
-                       : state option))
+                   ignore (stepped : state option))
              with
             | Eio.Cancel.Cancelled _ -> Hashtbl.remove t.running id
             | e ->
@@ -2121,8 +2390,8 @@ module Runner = struct
             wake q;
             Eio.Condition.broadcast t.idle)
 
-  (* Leases lapsed, their jobs put back or, on their last attempt,
-     discarded, and what waits on those cancelled; expired jobs the same. *)
+  (* Leases lapsed, their jobs put back or, on their last attempt, failing,
+     and what waits on those cancelled; expired jobs the same. *)
   let rescue c ~now =
     let* rows = Pg.run c the_table.s.rescue now in
     let* () =
@@ -2130,8 +2399,9 @@ module Runner = struct
         (fun acc (id, (st : state)) ->
           let* () = acc in
           match st with
-          | Discarded -> doom c ~now id "was discarded"
-          | Available | Blocked | Running | Completed | Cancelled -> Ok ())
+          | Failing -> doom c ~now id "failed"
+          | Available | Blocked | Running | Completed | Discarded | Cancelled ->
+              Ok ())
         (Ok ()) rows
     in
     Ok rows
@@ -2463,23 +2733,18 @@ module Runner = struct
       let* _ = use t (fun c -> rescue c ~now) in
       let* _ = match t.schedules with [] -> Ok None | _ :: _ -> fire t in
       let* expired = use t (fun c -> expire c ~now) in
-      outcomes := List.rev_map (fun id -> (id, Discarded)) expired @ !outcomes;
+      outcomes := List.rev_map (fun id -> (id, Failing)) expired @ !outcomes;
       let rec first = function
         | [] -> Ok false
         | (q : queue) :: rest -> (
             let* rows = claim t q ~free:1 in
             match rows with
             | [] -> first rest
-            | ((id, kind, _, attempt, max_attempts, _) as row) :: _ -> (
+            | ((id, kind, _, _, _, _, _, _) as row) :: _ -> (
                 match handler_of t kind with
                 | None -> first rest
                 | Some h ->
-                    let started = mono t in
-                    let outcome = run_attempt t h row in
-                    let took = since t started in
-                    (match
-                       finish t h ~id ~attempt ~max_attempts ~took outcome
-                     with
+                    (match step t h row with
                     | Some state -> outcomes := (id, state) :: !outcomes
                     | None -> ());
                     Ok true))

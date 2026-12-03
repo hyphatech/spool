@@ -118,6 +118,7 @@ let state_name : Spool.state -> string = function
   | Available -> "available"
   | Blocked -> "blocked"
   | Running -> "running"
+  | Failing -> "failing"
   | Completed -> "completed"
   | Discarded -> "discarded"
   | Cancelled -> "cancelled"
@@ -494,11 +495,30 @@ let test_kinds_come_with_their_queue () =
 (* Acting *)
 
 let test_actions_are_spools () =
-  with_dashboard (fun _ conn app ->
+  with_dashboard (fun target conn app ->
       let kind = note "note" in
       let a = enqueue conn kind "a" and b = enqueue conn kind "b" in
       let r = call ~body:(ids [ a; b ]) app `POST "/spool/api/jobs/cancel" in
       check_int "cancelled" 200 (Spindle_http.Status.to_int r.status);
+      check_state "a failing" Failing (find conn a);
+      check_state "b failing" Failing (find conn b);
+      (* Settled by a runner, as cancelled. *)
+      let runner =
+        match
+          Spool.Runner.create ~sw:(Db_target.sw ()) ~net:(Db_target.net ())
+            ~mono_clock:(Db_target.mono ()) ~now
+            ~queues:[ ("default", 1) ]
+            [ Spool.handle kind (fun _ _ -> Ok ()) ]
+            target
+        with
+        | Ok r -> r
+        | Error e ->
+            Alcotest.failf "runner: %s" (Spool.Runner.refused_to_string e)
+      in
+      (match Spool.Runner.drain runner with
+      | Ok _ -> ()
+      | Error e -> Alcotest.fail e);
+      Spool.Runner.stop runner;
       check_state "a cancelled" Cancelled (find conn a);
       check_state "b cancelled" Cancelled (find conn b);
       let r = call ~body:(ids [ a ]) app `POST "/spool/api/jobs/cancel" in

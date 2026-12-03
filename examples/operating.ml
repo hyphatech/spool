@@ -18,6 +18,7 @@ let state_name : Spool.state -> string = function
   | Available -> "available"
   | Blocked -> "blocked"
   | Running -> "running"
+  | Failing -> "failing"
   | Completed -> "completed"
   | Discarded -> "discarded"
   | Cancelled -> "cancelled"

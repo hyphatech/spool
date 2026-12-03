@@ -18,10 +18,11 @@ queue's counts:
 
 `Spool.counts` answers how many jobs each queue holds in each state.
 
-A `Spool.state` is one of six: `Available` (waiting, or scheduled, or to
+A `Spool.state` is one of seven: `Available` (waiting, or scheduled, or to
 be retried), `Blocked` (waiting for jobs it was enqueued after), `Running`,
-`Completed`, `Discarded` (failed on its last attempt, expired, or given up)
-and `Cancelled`.
+`Failing` (ended without completing, until a runner settles it),
+`Completed`, `Discarded` and `Cancelled` (settled after it failed, as
+[handlers](/spool/guide/handlers/#how-a-job-ends) shows).
 
 ## Finding a job
 
@@ -38,33 +39,36 @@ above reads one:
 | `inserted_at`, `finished_at` | When it was written, and finished |
 | `errors` | Each failed attempt: which, when, and why, in the handler's words, oldest first |
 | `payload` | Its JSON, or `None` for a kind made `~sensitive` |
+| `ending` | How it ended without completing -- `Exhausted`, `Discarded`, `Expired` or `Cancelled` -- or `None` |
 
 ## Listing jobs
 
 `Spool.jobs conn ~limit` answers jobs newest first, of a `~state`, a
 `~queue` and a `~kind` where given; the next page is `~before` the last
-one's id. `Spool.counts ~finished:false` counts only what waits, is blocked
-and runs, from their indexes, without reading the finished rows retention
+one's id. `Spool.counts ~finished:false` counts only what waits, is blocked,
+runs and fails, from their indexes, without reading the finished rows retention
 keeps: what a page that asks every second reads.
 
 ## Cancelling and retrying
 
-A cancelled waiting job never runs and a cancelled running one is stopped
-at its runner's next heartbeat; `cancel` answers `false` where it had
-finished.
+A cancelled job fails as `Cancelled`: a waiting or blocked one never runs
+and a running one is stopped at its runner's next heartbeat. It is
+`Failing` until a runner has run its kind's `~failed` and settled it;
+`cancel` answers `false` where it had ended.
 
 A retried job is available again from its first attempt with its reasons
 kept, unless a job of its kind already waits under its key, which is then
 the answer, and the retried row stays as it was, so one key never runs
-twice. `retry` takes a discarded or cancelled job, and answers `None` for
-any other, as `cancel` and `retry` above show.
+twice. `retry` takes a settled discarded or cancelled job, and answers
+`None` for any other, a failing one among them, as `cancel` and `retry` above show.
 
 ## Deleting a job
 
-`Spool.delete` removes a job's row, whatever its state but running, and
-answers `false` for a running job or one there is not. A job deleted before
-it completed cancels what waits on it, as a cancel does. Cancel a running job
-first; once it has stopped, it can be deleted.
+`Spool.delete` removes a settled job's row -- completed, discarded or
+cancelled -- while no job waits for it, and answers `false` for one not
+settled, one a job waits for, or one there is not. Cancel a job first;
+once it has settled, it can be deleted, so its kind's `~failed` has
+recorded it. Delete what waits for a job before the job.
 
 ## Running a job again
 

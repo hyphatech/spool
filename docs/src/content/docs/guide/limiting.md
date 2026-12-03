@@ -7,10 +7,11 @@ every runner of it runs together, and they live in the table, where every
 runner reads them:
 
 ```ocaml
-Spool.Queue.set_limits conn ~now "payments"
-  ~running:(Some 5)
-  ~rate:(Some { attempts = 60; per = Mtime.Span.min })
-  ~per_partition:false
+let limit_payments conn ~now =
+  Spool.Queue.set_limits conn ~now "payments"
+    ~running:(Some 5)
+    ~rate:(Some { attempts = 60; per = Mtime.Span.min })
+    ~per_partition:false
 ```
 
 - **`running`**: how many of its jobs run at once, across every runner.

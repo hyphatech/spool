@@ -26,6 +26,7 @@ depends: [
   "ocaml-lsp-server" {with-dev-setup & >= "1.25.0"}
   "ocamlformat" {with-dev-setup & = "0.29.0"}
   "odoc" {with-dev-setup & >= "3.2.1"}
+  "rowtype-migrate" {with-dev-setup & >= "0.10.0" & < "0.11.0"}
   "odoc" {with-doc}
 ]
 build: [

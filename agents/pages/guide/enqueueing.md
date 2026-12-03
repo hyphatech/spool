@@ -149,7 +149,8 @@ state: an enqueue of the kind and key within it is answered with that job,
 waiting, running or already finished.
 
 ```ocaml
-Spool.enqueue conn ~now ~unique:customer ~unique_for:Mtime.Span.hour digest d
+let send_digest conn ~now customer d =
+  Spool.enqueue conn ~now ~unique:customer ~unique_for:Mtime.Span.hour digest d
 ```
 
 The row is kept until the period ends -- pruning waits for it, and a kind
@@ -163,7 +164,7 @@ period.
 caller's transaction:
 
 ```ocaml
-Spool.enqueue_many conn ~now import_row rows
+let import conn ~now rows = Spool.enqueue_many conn ~now import_row rows
 ```
 
 `~unique` gives each payload's key, and the first payload of a key stands for

@@ -19,9 +19,17 @@ export default defineConfig({
   site: "https://hyphatech.github.io",
   base: "/spool",
   outDir: `${repository}_build/docs`,
-  // A page imports a file as `@examples/<file>?raw`, and spool's own
-  // migrations as `@migrations/<file>?raw`, never by a path of its own.
-  vite: { resolve: { alias: { "@examples": `${repository}examples`, "@migrations": `${repository}migrations` } } },
+  // A page reaches a file by an alias, never by a path of its own.
+  vite: {
+    resolve: {
+      alias: {
+        "@examples": `${repository}examples`,
+        "@migrations": `${repository}migrations`,
+        "@figures": `${repository}docs/src/assets/figures`,
+        "@assets": `${repository}docs/src/assets`,
+      },
+    },
+  },
   integrations: [
     starlight({
       title: "spool",

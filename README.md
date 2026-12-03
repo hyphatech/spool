@@ -16,10 +16,11 @@ Transactional, reliable and testable. Eio-native and multicore-ready.
 - **In your transaction**: a job is a row written with the work that made it owed, so a rollback leaves no job.
 - **Several processes, one queue**: claims that never wait on each other, leases a heartbeat renews, and a lapsed one rescued.
 - **Retries with backoff**: a handler retries, retries after what an upstream said, or discards.
+- **Your record, with its end**: what you record of a job's completion or failure commits in the transaction that ends it, however it ended.
 - **Asked twice, one job**: a unique key folds a second request into the job already waiting.
 - **Scheduled and prioritised**: at an instant, after a span, until an expiry, at a priority from 0 to 9.
 - **Tests that never sleep**: `Runner.drain` runs every job due at the test's own clock.
-- **A live dashboard**: `spool-dashboard`, routes of your own Spindle server, open to whom you say and for what, to watch the queue, cancel, retry or delete a job or a selection, pause a queue and set its limits.
+- **Live dashboard**: watch and steer the queue from your Spindle app.
 
 ## Install
 
@@ -29,7 +30,7 @@ opam install spool rowtype-migrate
 ```
 
 ```lisp
-(libraries spool rowtype-postgres eio_main)
+(libraries spool rowtype-postgres eio_main ptime.clock.os)
 ```
 
 spool's table is made by its own migrations, applied beside yours before
@@ -81,6 +82,14 @@ let runner ~sw env conninfo =
 The runner claims the job once the transaction commits, under a lease, and
 runs its handler outside every transaction; `Spool.Runner.start` starts it
 and `Spool.Runner.stop` stops it.
+
+`spool-dashboard` shows the queue live, and steers it, from a page of your
+own Spindle server: [the dashboard](https://hyphatech.github.io/spool/guide/dashboard/).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/dashboard-dark.png">
+  <img src="docs/src/assets/dashboard-light.png" alt="The dashboard at /spool: jobs by state, queues, a schedule, runners, a chart of the last hour and the latest jobs">
+</picture>
 
 ## With an agent
 

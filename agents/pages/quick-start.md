@@ -13,11 +13,11 @@ runs a runner that sends the receipt. It needs spool and `rowtype-migrate`
 
 ## 1. A Postgres
 
-Any Postgres you can reach will do. One in a container, thrown away when it
-stops:
+Any Postgres you can reach will do. One in a container, run by
+[Podman](https://podman.io) and thrown away when it stops:
 
 ```sh
-docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18-alpine
+podman run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres docker.io/library/postgres:18-alpine
 ```
 
 ## 2. The tables
@@ -106,7 +106,7 @@ the receipt, and stops it. Put it in `bin/main.ml`:
 (* The quick start: one order taken, and a runner that sends its receipt;
    the order, its kind and the runner are receipt.ml.
 
-     docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18-alpine
+     podman run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres docker.io/library/postgres:18-alpine
      rowtype-migrate up --source spool --dir examples/migrations --url postgres://postgres:postgres@localhost:5432/postgres
      dune exec examples/quick_start.exe *)
 
@@ -179,3 +179,5 @@ Each run takes another order and sends its receipt.
   runner does with it.
 - [In a Spindle application](guide/spindle.md): a route that owes a
   job in its request's transaction, and a runner beside the server.
+- [The dashboard](guide/dashboard.md): the queue watched and steered
+  live, from a page of that server.

@@ -27,6 +27,8 @@ OCaml code names it as a module (`Spool_dashboard`).
   modules:
   - [`Spool.Kind`](/spool/reference/spool/Spool/Kind/index.html) -- a kind
     of job: its name, its payload's description, and how it is run.
+  - [`Spool.Ending`](/spool/reference/spool/Spool/Ending/index.html) --
+    how a job ended without completing.
   - [`Spool.Runner`](/spool/reference/spool/Spool/Runner/index.html) -- a
     runner of queues: made, started, drained in a test, stopped, and the
     list of those running.

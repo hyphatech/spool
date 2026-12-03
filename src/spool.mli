@@ -160,20 +160,33 @@ val enqueue_many :
 
     A job may wait for others: it is [Blocked] until every one of them
     completed, then runs as any job does. One that ends otherwise -- discarded,
-    cancelled, expired or deleted -- cancels every job that waits on it, however
-    far down, each saying which job ended and how. A batch with a summary is a
+    cancelled or expired -- cancels every job that waits on it, however far
+    down, each saying which job ended and how. A batch with a summary is a
     workflow of one level:
 
     {[
     let* rows = Spool.enqueue_many conn ~now import_row lines in
-    let* _ = Spool.enqueue_after conn ~now ~waits_for:rows summary file in
+    let* _ =
+      Spool.enqueue_after conn ~now ~waits_for:rows ~until:All_ended summary file
+    in
     ]} *)
+
+(** What a job enqueued after others waits for of them. *)
+type until =
+  | All_completed
+      (** every one completed; one that fails cancels it, and its kind's
+          [~failed] runs for it *)
+  | All_ended
+      (** every one ended, however: completed, or failed and settled once its
+          kind's [~failed] committed. It runs whatever they came to, as a
+          batch's last step does, and reads how each ended by {!workflow}. *)
 
 val enqueue_after :
   ?at:Ptime.t ->
   ?after:Mtime.Span.t ->
   ?priority:int ->
   ?expires_at:Ptime.t ->
+  ?until:until ->
   Rowtype_postgres.conn ->
   now:Ptime.t ->
   waits_for:Id.t list ->
@@ -182,23 +195,42 @@ val enqueue_after :
   ( Id.t,
     [> Rowtype.error
     | `Unencodable of Wiretype.Unwritable.t
-    | `Bad_priority of int ] )
+    | `Bad_priority of int
+    | `Unknown_jobs of Id.t list ] )
   result
-(** {!enqueue}, the job waiting for [waits_for] to complete. One it waits for
-    that is gone counts as completed, since a completed job of a kind that keeps
-    none is deleted and the rest are pruned after; one already discarded or
-    cancelled cancels it at once. It takes no unique key: a job blocked is in no
-    key's fold, and released would meet the job its key already names. *)
+(** {!enqueue}, the job waiting for [waits_for] as [until] says,
+    {!All_completed} unless it says otherwise. Waiting for completion, one
+    already failed cancels it at once, and one ending as it is enqueued is seen
+    to, whichever commits first. A job something waits for is kept until nothing
+    does -- not pruned, deleted, or dropped by a kind that keeps none -- so
+    [`Unknown_jobs] names the ids of [waits_for] the table does not hold, which
+    no job was given or one was gone before this call, and nothing is written.
+    It takes no unique key: a job blocked is in no key's fold, and released
+    would meet the job its key already names. *)
 
 (** {1 An operator's hand} *)
 
 type state =
   | Available  (** waiting, or scheduled, or to be retried *)
   | Blocked  (** waiting for jobs it was enqueued after ({!enqueue_after}) *)
-  | Running
+  | Running  (** an attempt, or its kind's [~failed], under a runner's lease *)
+  | Failing
+      (** ended without completing, as its {!info}'s [ending] says, and waiting
+          for a runner to run its kind's [~failed] and settle it *)
   | Completed
-  | Discarded  (** failed on its last attempt, expired, or given up *)
-  | Cancelled
+  | Discarded  (** settled after it failed, other than by cancelling *)
+  | Cancelled  (** settled after it was cancelled *)
+
+(** How a job ended without completing. *)
+module Ending : sig
+  type t =
+    | Exhausted  (** its last attempt failed, or its lease lapsed in it *)
+    | Discarded  (** its handler answered {!Discard} *)
+    | Expired  (** it reached its [expires_at] before it ran *)
+    | Cancelled  (** {!cancel}led, or a job it waited for to complete failed *)
+
+  val to_string : t -> string
+end
 
 type failed = { attempt : int; at : Ptime.t; reason : string }
 (** A failed attempt: which, when, and why, in the handler's words. *)
@@ -218,6 +250,7 @@ type info = {
   payload : string option;
       (** its JSON, as an operator diagnosing it reads it; [None] for a kind
           made [~sensitive] *)
+  ending : Ending.t option;  (** how it ended, if it ended without completing *)
 }
 
 val find :
@@ -238,8 +271,8 @@ val counts :
   Rowtype_postgres.conn ->
   ((string * state * int) list, [> Rowtype.error ]) result
 (** How many jobs each queue holds in each state. [~finished:false] counts only
-    what waits, is blocked and runs, from their indexes, without reading the
-    finished rows retention keeps: what a page asking every second reads. *)
+    what waits, is blocked, runs and fails, from their indexes, without reading
+    the finished rows retention keeps: what a page asking every second reads. *)
 
 (** How an attempt that finished in a span came out. *)
 type finished =
@@ -268,9 +301,11 @@ val cancel :
   now:Ptime.t ->
   Id.t ->
   (bool, [> Rowtype.error ]) result
-(** A waiting job never runs; a running one is stopped at its runner's next
-    heartbeat; and every job that waits on it, however far down, is cancelled
-    with it. [false]: it had finished. *)
+(** A job not yet ended fails as {!Ending.Cancelled}: a waiting or blocked one
+    never runs, a running one is stopped at its runner's next heartbeat, and
+    every job waiting for it to complete, however far down, is cancelled with
+    it. Each is {!Failing} until a runner has run its kind's [~failed]. [false]:
+    it had ended. *)
 
 val retry :
   Rowtype_postgres.conn ->
@@ -278,7 +313,8 @@ val retry :
   Id.t ->
   (Id.t option, [> Rowtype.error ]) result
 (** A discarded or cancelled job, available now from its first attempt, its
-    failed attempts' reasons kept. Where a job of its kind already waits under
+    failed attempts' reasons kept and its ending cleared; one {!Failing} is not
+    yet settled, and is not retried. Where a job of its kind already waits under
     its key, that one is the answer and the retried row stays as it was, so one
     key never runs twice. [None]: it had not been discarded or cancelled. *)
 
@@ -297,10 +333,11 @@ val delete :
   now:Ptime.t ->
   Id.t ->
   (bool, [> Rowtype.error ]) result
-(** The job gone, its row and all it said, whatever its state but running: a
-    running job is cancelled first, and deleted once it has stopped. A job
-    deleted before it completed cancels what waits on it, as a cancel does.
-    [false]: it was running, or there was no such job. *)
+(** The job gone, its row and all it said, once it has ended and settled --
+    completed, discarded or cancelled -- and while no job waits for it: cancel a
+    job not yet ended first, and delete it once it has settled, and delete what
+    waits for a job before the job. [false]: it had not settled, a job waits for
+    it, or there was no such job. *)
 
 (** A queue's settings every runner obeys, kept in the table and not in any
     runner's code: one number all of them read has one place, where two deploys
@@ -484,7 +521,40 @@ type failure =
 
 type handler
 
-val handle : 'a Kind.t -> (job -> 'a -> (unit, failure) result) -> handler
+val handle :
+  ?completed:(Rowtype_postgres.conn -> 'a -> 'r -> (unit, failure) result) ->
+  ?failed:(Rowtype_postgres.conn -> 'a -> Ending.t -> (unit, failure) result) ->
+  'a Kind.t ->
+  (job -> 'a -> ('r, failure) result) ->
+  handler
+(** How a runner runs a kind's jobs: the work, run outside every transaction,
+    and what the application records of how each job ended, written in the
+    transaction that ends it, so the job's end and the application's record
+    commit together or not at all.
+
+    [~completed] is given the work's answer, in the transaction that completes
+    the job, after the statement guarded by its lease, so a runner whose lease
+    was taken writes nothing. A write that answers a {!failure} rolls the
+    completion back and is the attempt's failure.
+
+    [~failed] is given how the job ended, once, whichever way it failed -- its
+    attempts exhausted, discarded, expired or cancelled, in any process. The job
+    is {!Failing} until a runner has run it, under a lease, in the transaction
+    that settles the job as discarded or cancelled, so a crash leaves it for
+    another runner. One that answers {!Retry} or {!Retry_in}, or raises, is run
+    again later, the job failing until it commits; {!Discard} settles the job
+    with nothing written, the application's own word that none is owed. Without
+    it the job settles as soon as a runner claims it.
+
+    Each write's connection is the runner's own, on the database the runner was
+    given, and a raise is a {!Retry} named by its constructor.
+
+    {[
+    Spool.handle invoice
+      ~completed:(fun conn order url -> Invoices.set_pdf conn order url)
+      ~failed:(fun conn order how -> Invoices.mark_failed conn order how)
+      (fun _job order -> Pdf.render order)
+    ]} *)
 
 module Runner : sig
   type t

@@ -15,9 +15,11 @@ sleeps.
 - The runner is made as a program makes one, with a `now` the test moves,
   and never started: `drain` runs the jobs, and no fiber of the runner's
   does.
-- Each drain answers a job's id and its state once the attempt was
-  finished: `Available` for one to be retried, `Completed`, `Discarded`.
-  A job expired before it ran is answered `Discarded` too.
+- Each drain answers a job's id and its state after each step: `Available`
+  for one to be retried, `Completed`, or `Failing` for one that failed,
+  then `Discarded` or `Cancelled` once it settled, `Failing` again where
+  its `~failed` is to be tried again. A job expired before it ran is
+  answered `Failing`, then settled.
 - A drain claims nothing that is not due: a retried job waits its backoff,
   15 s for the first, spread by a tenth either way, until the test moves
   its clock past it.
