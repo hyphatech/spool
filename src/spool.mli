@@ -1,5 +1,7 @@
 (** A durable queue of work in an application's own Postgres.
 
+    Its documents, a page for each part: [$(opam var spool:doc)/llms.txt].
+
     A job is a row, written through the caller's connection in the transaction
     that made the work owed -- so a rollback leaves no job, and a commit leaves
     one nothing can lose. A {!Runner} claims it under a lease, runs its handler

@@ -7,6 +7,18 @@
   and only under its lease, so the job is completed and the write made
   together, or neither; a write that fails is the attempt's failure.
 
+## 0.7.2 (2026-12-03)
+
+- Every package installs the documentation for agents, `llms.txt` and every
+  page, in `$(opam var <package>:doc)`, and every interface it installs
+  names its page there, or `llms.txt`. The README's *With an agent* says so.
+
+## 0.7.1 (2026-11-22)
+
+- The spool package installs its documentation for agents: each page as
+  Markdown and `llms.txt`, at `$(opam var spool:doc)`. The README's *With an
+  agent* gives the line for a project's `AGENTS.md` that sends an agent there.
+
 ## 0.7.0 (2026-11-17)
 
 - A new package, `spool-dashboard`: a live dashboard for the queue, as

@@ -16,3 +16,20 @@
  (files
   (glob_files
    (migrations/*.sql with_prefix migrations))))
+
+; The documentation for a user's agent, agents/, written from the site's pages
+; by `make docs`: every package installs it whole, so a package installed
+; alone, spool-dashboard without spool, still holds llms.txt and each page in
+; $(opam var <package>:doc).
+
+(install
+ (package spool)
+ (section doc)
+ (source_trees
+  (agents as .)))
+
+(install
+ (package spool-dashboard)
+ (section doc)
+ (source_trees
+  (agents as .)))

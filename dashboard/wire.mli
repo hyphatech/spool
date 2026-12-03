@@ -1,5 +1,8 @@
 (** What the dashboard's routes read and answer, as wiretype descriptions: the
-    one contract the page's client is printed from. *)
+    one contract the page's client is printed from.
+
+    Its documents, a page for each part:
+    [$(opam var spool-dashboard:doc)/llms.txt]. *)
 
 type action =
   | View

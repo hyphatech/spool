@@ -1,6 +1,12 @@
 (** A live dashboard for spool's queue, as routes of the application's own
     Spindle server.
 
+    Its documents, a page for each part:
+    [$(opam var spool-dashboard:doc)/llms.txt].
+
+    Its page, with its examples:
+    [$(opam var spool-dashboard:doc)/pages/guide/dashboard.md].
+
     {[
     let db : Spindle_postgres.Pool.t Spindle.Dep.t =
       Spindle.Dep.of_resource "database"
