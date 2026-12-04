@@ -77,7 +77,8 @@ own, `spool-dashboard`, for an application served by
 opam install spool-dashboard
 ```
 
-A program names the libraries it uses in its `dune` file:
+spool reads no clock and opens no connection of its own: a program that
+runs jobs links its pool, its event loop and its clock beside it.
 
 ```lisp
 (libraries spool rowtype-postgres eio_main ptime.clock.os)

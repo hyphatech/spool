@@ -29,6 +29,9 @@ opam repo add open-opam https://github.com/open-opam/opam-repository.git
 opam install spool rowtype-migrate
 ```
 
+spool reads no clock and opens no connection of its own: a program that
+runs jobs links its pool, its event loop and its clock beside it.
+
 ```lisp
 (libraries spool rowtype-postgres eio_main ptime.clock.os)
 ```
