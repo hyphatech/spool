@@ -15,16 +15,19 @@ type state = Api.job_state =
   | Available
   | Blocked
   | Running
+  | Failing
   | Completed
   | Discarded
   | Cancelled
 
-let states = [ Available; Blocked; Running; Completed; Discarded; Cancelled ]
+let states =
+  [ Available; Blocked; Running; Failing; Completed; Discarded; Cancelled ]
 
 let state_label = function
   | Available -> "Available"
   | Blocked -> "Blocked"
   | Running -> "Running"
+  | Failing -> "Failing"
   | Completed -> "Completed"
   | Discarded -> "Discarded"
   | Cancelled -> "Cancelled"
@@ -40,21 +43,26 @@ let state_equal a b =
   | Available, Available
   | Blocked, Blocked
   | Running, Running
+  | Failing, Failing
   | Completed, Completed
   | Discarded, Discarded
   | Cancelled, Cancelled ->
       true
-  | (Available | Blocked | Running | Completed | Discarded | Cancelled), _ ->
+  | ( ( Available | Blocked | Running | Failing | Completed | Discarded
+      | Cancelled ),
+      _ ) ->
       false
 
 (* Running is the accent, what is done its tone -- tip, danger -- and what
    waits or was stopped neutral, so the eye goes to what moves and what
-   failed; caution is the chart's, for what was retried. *)
+   failed; caution is for what failed and is not yet settled, as the chart's
+   for what was retried. *)
 let state_colour :
     state -> [ `accent | `danger | `default | `success | `warning ] = function
   | Available -> `default
   | Blocked -> `default
   | Running -> `accent
+  | Failing -> `warning
   | Completed -> `success
   | Discarded -> `danger
   | Cancelled -> `default
@@ -63,9 +71,18 @@ let to_query : state -> Api.get_api_jobs_state = function
   | Available -> Available
   | Blocked -> Blocked
   | Running -> Running
+  | Failing -> Failing
   | Completed -> Completed
   | Discarded -> Discarded
   | Cancelled -> Cancelled
+
+type ending = Api.job_ending = Exhausted | Discarded | Expired | Cancelled
+
+let ending_label : ending -> string = function
+  | Exhausted -> "Attempts exhausted"
+  | Discarded -> "Discarded by its handler"
+  | Expired -> "Expired before it ran"
+  | Cancelled -> "Cancelled"
 
 type action = Api.get_api_live_allowed_data_item =
   | View

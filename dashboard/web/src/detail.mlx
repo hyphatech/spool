@@ -105,8 +105,8 @@ let section ~title ~(on_open : string -> unit) (jobs : linked array) =
   </Show>
 
 (* A job's attempts in order, each with what it came to: its failures as
-   recorded, the one that discarded it named so, and its last as its state
-   says -- completed, running, cancelled, or the next one to come. *)
+   recorded, the one that ended it named so, and its last as its state says
+   -- completed, running, failing, cancelled, or the next one to come. *)
 type attempt = {
   label : string;
   outcome : string;
@@ -125,11 +125,13 @@ let attempts (d : Api.detail) =
           i = n - 1
           &&
           match j.state with
-          | Discarded -> true
+          | Discarded | Failing -> true
           | Available | Blocked | Running | Completed | Cancelled -> false
         in
         {
-          label = "Attempt " ^ Page.count f.attempt;
+          label =
+            (if f.attempt > 0. then "Attempt " ^ Page.count f.attempt
+             else "Before it ran");
           outcome = (if discarded then "Discarded" else "Failed");
           colour = (if discarded then `danger else `warning);
           at = Page.instant f.at;
@@ -180,6 +182,16 @@ let attempts (d : Api.detail) =
             reason = None;
           };
         |]
+    | Failing ->
+        [|
+          {
+            label = "Failing";
+            outcome = "Settling";
+            colour = `warning;
+            at = Page.instant j.scheduled_at;
+            reason = None;
+          };
+        |]
     | Available | Blocked | Discarded -> [||]
   in
   Array.append failed last
@@ -188,9 +200,9 @@ let%component make ~(id : string option) ~(on_close : unit -> unit)
     ~(on_open : string -> unit) ~(may : Page.action -> bool) () =
   let detail, fetching = S.create_resource_from (fun () -> S.get id) fetch in
   (* What an operator may do with the job, one way on in each state: cancel
-     what has not finished, retry what failed for good or was cancelled, run
-     a completed job again as a copy, which opens it, and delete what is not
-     running; each only where the viewer may. *)
+     what has not ended, retry what failed for good or was cancelled, run a
+     completed job again as a copy, which opens it, and delete what has
+     settled; each only where the viewer may. *)
   let ids (j : Api.job) : Api.selection = { ids = [| j.id |] } in
   let applied ~done_ ~left call =
     Page.settle call ~ok:(fun (o : Api.outcome) ->
@@ -203,8 +215,8 @@ let%component make ~(id : string option) ~(on_close : unit -> unit)
     let can_retry, can_cancel, can_delete, can_run_again =
       match j.state with
       | Discarded | Cancelled -> (true, false, true, false)
-      | Available | Blocked -> (false, true, true, false)
-      | Running -> (false, true, false, false)
+      | Available | Blocked | Running -> (false, true, false, false)
+      | Failing -> (false, false, false, false)
       | Completed -> (false, false, true, true)
     in
     let can_retry = can_retry && may Retry
@@ -313,6 +325,12 @@ let%component make ~(id : string option) ~(on_close : unit -> unit)
                      (match (j ()).finished_at with
                      | Some t -> Page.instant t
                      | None -> "Not yet"))
+                  <Show when_=(Option.is_some (j ()).ending)>
+                    (fact "Ended"
+                       (match (j ()).ending with
+                       | Some e -> Page.ending_label e
+                       | None -> ""))
+                  </Show>
                 </dl>
                 <section class_="flex flex-col gap-2">
                   <h3 class_="t-label text-muted">"Attempts"</h3>

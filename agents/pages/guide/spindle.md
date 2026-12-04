@@ -139,9 +139,10 @@ application's own, behind its own sign-in: [The
 dashboard](dashboard.md).
 
 ```ocaml
-Spindle.serve env ~resources:[ Spindle.Dep.resource db pool ]
-  ([ take_order ]
-  @ Spool_dashboard.routes ~operator ~may ~pool:db ~mono_clock ())
+let serve env pool =
+  Spindle.serve env ~resources:[ Spindle.Dep.resource db pool ]
+    ([ take_order ]
+    @ Spool_dashboard.routes ~operator ~may ~pool:db ~mono_clock ())
 ```
 
 ## Kinds are one per name

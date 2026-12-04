@@ -1,7 +1,7 @@
 (* The quick start: one order taken, and a runner that sends its receipt;
    the order, its kind and the runner are receipt.ml.
 
-     docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:18-alpine
+     podman run --rm -p 5432:5432 -e POSTGRES_PASSWORD=postgres docker.io/library/postgres:18-alpine
      rowtype-migrate up --source spool --dir examples/migrations --url postgres://postgres:postgres@localhost:5432/postgres
      dune exec examples/quick_start.exe *)
 

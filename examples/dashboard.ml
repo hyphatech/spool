@@ -2,9 +2,8 @@
    runners, a schedule every minute, a queue limited per customer, an import
    whose summary waits for its rows, a kind whose payload is a secret, and a
    stream of work that sometimes fails, so there is something to watch.
-   Spool's tables are made first, by rowtype-migrate up --source spool.
 
-     dune exec examples/dashboard.exe *)
+     make dashboard-serve *)
 
 open Spindle.Syntax
 module Pg = Rowtype_postgres
@@ -101,6 +100,7 @@ let enqueued = function
   | Error (#Rowtype.error as e) -> prerr_endline (Rowtype.error_to_string e)
   | Error (`Unencodable e) -> prerr_endline (Wiretype.Unwritable.to_string e)
   | Error (`Bad_priority p) -> prerr_endline ("priority " ^ string_of_int p)
+  | Error (`Unknown_jobs _) -> prerr_endline "waits for a job not in the table"
 
 (* An import: a job a row, and a summary once every row completed. *)
 let import conn ~file =

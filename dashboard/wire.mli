@@ -26,11 +26,24 @@ val id_json : Spool.Id.t Wiretype.t
 (** A job's id, as text: a counter that may pass what a browser's integer holds.
 *)
 
-type state = Available | Blocked | Running | Completed | Discarded | Cancelled
+type state =
+  | Available
+  | Blocked
+  | Running
+  | Failing
+  | Completed
+  | Discarded
+  | Cancelled
 [@@deriving wiretype]
 
 val state : Spool.state -> state
 val of_state : state -> Spool.state
+
+(** How a job ended without completing, as {!Spool.Ending} says. *)
+type ending = Exhausted | Discarded | Expired | Cancelled
+[@@deriving wiretype]
+
+val ending : Spool.Ending.t -> ending
 
 (** How the attempts of a chart's minute came out, as the job list reads them:
     done, failed, or either. *)
@@ -63,6 +76,7 @@ type job = {
   inserted_at : Ptime.t;
   finished_at : Ptime.t option;
   last_error : string option;  (** the reason of its latest failed attempt *)
+  ending : ending option;  (** how it ended, if it ended without completing *)
   in_minute : moment option;
       (** listed by a chart's minute: what its attempt came to then *)
 }
@@ -101,9 +115,10 @@ type queue_count = {
   available : int;
   blocked : int;
   running : int;
+  failing : int;
 }
 [@@deriving wiretype]
-(** What waits, is blocked and runs in a queue, exact. *)
+(** What waits, is blocked, runs and fails in a queue, exact. *)
 
 val queue_counts : (string * Spool.state * int) list -> queue_count list
 

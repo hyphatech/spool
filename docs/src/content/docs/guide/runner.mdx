@@ -69,6 +69,7 @@ string by `Rowtype_postgres.Conninfo.of_string`, and makes them itself.
 | `?lease` | a minute | How long a claim holds without renewal, renewed every quarter of it |
 | `?retain_completed` | a day | How long a completed row stays |
 | `?retain_failed` | fourteen days | How long a discarded or cancelled row stays |
+| `?schedules` | none | The [schedules](/spool/guide/schedules/) it holds, each enqueued once a tick however many runners hold it |
 | `?observe` | none | A `Rowtype_postgres.observer` watching every statement on its pool, as an application's own |
 | `~queues` | | Each queue it runs, with how many of its jobs may run at once |
 
@@ -84,6 +85,7 @@ against the database. It answers `Error` with what it refused, and
 - `Unrun_queue`: a handler's kind is in no queue it runs.
 - `Two_handlers`: one kind handled twice.
 - `No_concurrency`: a queue given fewer than one slot.
+- `Two_schedules`: one schedule's name given twice.
 - `Unreachable`: its pool could not be made.
 - `Unmigrated`: the table is missing, or behind what spool runs -- spool's
   migrations are not applied, and each problem says where. Its pool is

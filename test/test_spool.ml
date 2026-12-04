@@ -54,10 +54,21 @@ let state =
         | J.Available -> "available"
         | Blocked -> "blocked"
         | Running -> "running"
+        | Failing -> "failing"
         | Completed -> "completed"
         | Discarded -> "discarded"
         | Cancelled -> "cancelled"))
     ( = )
+
+let ending =
+  Alcotest.testable
+    (fun f e -> Format.pp_print_string f (J.Ending.to_string e))
+    (fun a b -> String.equal (J.Ending.to_string a) (J.Ending.to_string b))
+
+(* A job ended without completing and not yet settled, ended as [how]. *)
+let check_failing what how (i : J.info) =
+  Alcotest.check state what J.Failing i.state;
+  Alcotest.(check (option ending)) (what ^ ", how it ended") (Some how) i.ending
 
 let ok what = function
   | Ok v -> v
@@ -321,7 +332,9 @@ let test_the_last_attempt_discards () =
       in
       ignore (drain r : (J.Id.t * J.state) list);
       at := plus !at Mtime.Span.min;
-      Alcotest.check outcomes "discarded" [ (id, J.Discarded) ] (drain r);
+      Alcotest.check outcomes "discarded"
+        [ (id, J.Failing); (id, J.Discarded) ]
+        (drain r);
       let info = find conn id in
       check_int "after both" 2 info.attempt;
       check_int "both reasons kept" 2 (List.length info.errors);
@@ -337,7 +350,7 @@ let test_discard_uses_no_attempt () =
           [ J.handle kind (fun _ _ -> Error (J.Discard "no engine")) ]
       in
       Alcotest.check outcomes "discarded at once"
-        [ (id, J.Discarded) ]
+        [ (id, J.Failing); (id, J.Discarded) ]
         (drain r);
       let info = find conn id in
       check_int "its attempt handed back" 0 info.attempt;
@@ -378,6 +391,168 @@ let test_a_raise_is_a_retry_named_by_its_constructor () =
           J.Runner.stop r
       | _ -> Alcotest.fail "one reason")
 
+(* ------------------------------------------------------------------ *)
+(* A handler's write, committed with its job's completion *)
+
+exception Write_raised of string
+
+(* The application's own table, a row a job written by its handler. *)
+let with_written f =
+  with_table (fun target conn ->
+      Db_target.exec conn
+        "create table written (job text primary key, note text)";
+      f target conn)
+
+let write_row =
+  Rowtype.exec
+    ~params:Rowtype.(t2 text text)
+    "insert into written (job, note) values ($1, $2)"
+
+let written conn =
+  ok "written"
+    (Pg.run conn
+       (Rowtype.find ~params:Rowtype.unit ~row:Rowtype.int
+          "select count(*)::int from written")
+       ())
+
+(* The write a handler hands back: the row, then what [answer] says. *)
+let write ?(answer = fun () -> Ok ()) (job : J.job) note conn =
+  match Pg.run conn write_row (J.Id.to_string job.id, note) with
+  | Error e -> Error (J.Retry (Rowtype.error_to_string e))
+  | Ok () -> answer ()
+
+let test_a_write_commits_with_the_completion () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job -> write job note conn)
+              (fun job _ -> Ok job);
+          ]
+      in
+      Alcotest.check outcomes "completed" [ (id, J.Completed) ] (drain r);
+      check_int "its row written" 1 (written conn);
+      J.Runner.stop r)
+
+let test_a_write_that_fails_rolls_back_and_is_the_failure () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job ->
+                write
+                  ~answer:(fun () -> Error (J.Retry "not yet"))
+                  job note conn)
+              (fun job _ -> Ok job);
+          ]
+      in
+      Alcotest.check outcomes "retried" [ (id, J.Available) ] (drain r);
+      check_int "its row rolled back" 0 (written conn);
+      (match (find conn id).errors with
+      | [ f ] -> Alcotest.(check string) "the write's reason" "not yet" f.reason
+      | _ -> Alcotest.fail "one reason");
+      J.Runner.stop r)
+
+let test_a_write_that_raises_rolls_back_and_is_retried () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job ->
+                write
+                  ~answer:(fun () -> raise (Write_raised "a secret"))
+                  job note conn)
+              (fun job _ -> Ok job);
+          ]
+      in
+      Alcotest.check outcomes "retried" [ (id, J.Available) ] (drain r);
+      check_int "its row rolled back" 0 (written conn);
+      (match (find conn id).errors with
+      | [ f ] ->
+          check_bool "named by its constructor" true
+            (String.ends_with ~suffix:"Write_raised raised" f.reason)
+      | _ -> Alcotest.fail "one reason");
+      J.Runner.stop r)
+
+let test_a_write_discards () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job ->
+                write
+                  ~answer:(fun () -> Error (J.Discard "no such order"))
+                  job note conn)
+              (fun job _ -> Ok job);
+          ]
+      in
+      Alcotest.check outcomes "discarded"
+        [ (id, J.Failing); (id, J.Discarded) ]
+        (drain r);
+      check_int "its row rolled back" 0 (written conn);
+      J.Runner.stop r)
+
+(* The lease taken while the handler worked: the finish changes nothing, so
+   its write is not made. *)
+let test_a_write_is_not_made_without_the_lease () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job -> write job note conn)
+              (fun job _ ->
+                Db_target.exec conn
+                  (Printf.sprintf
+                     "update spool_jobs set runner = 'somebody else' where id \
+                      = %s"
+                     (J.Id.to_string job.id));
+                Ok job);
+          ]
+      in
+      ignore (drain r : (J.Id.t * J.state) list);
+      check_int "no row written" 0 (written conn);
+      Alcotest.check state "still the other's" J.Running (find conn id).state;
+      J.Runner.stop r)
+
+let test_a_kind_that_keeps_nothing_commits_its_write () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text ~keep:false "note" in
+      let id = enqueue conn ~now:(now ()) kind "hello" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~completed:(fun conn note job -> write job note conn)
+              (fun job _ -> Ok job);
+          ]
+      in
+      Alcotest.check outcomes "completed" [ (id, J.Completed) ] (drain r);
+      check_int "its row written" 1 (written conn);
+      check_bool "the job gone" true
+        (Option.is_none (ok "find" (J.find conn id)));
+      J.Runner.stop r)
+
 let test_a_timeout_is_a_failure () =
   with_table (fun target conn ->
       let now, _ = clock () in
@@ -405,7 +580,9 @@ let test_a_payload_that_no_longer_decodes_is_discarded () =
       let id = enqueue conn ~now:(now ()) old "a string" in
       let changed = J.Kind.make "shape" (one "note" Wiretype.int) in
       let r = runner ~now target [ J.handle changed done_ ] in
-      Alcotest.check outcomes "discarded" [ (id, J.Discarded) ] (drain r);
+      Alcotest.check outcomes "discarded"
+        [ (id, J.Failing); (id, J.Discarded) ]
+        (drain r);
       J.Runner.stop r)
 
 let test_an_expired_job_is_discarded_unrun () =
@@ -427,7 +604,9 @@ let test_an_expired_job_is_discarded_unrun () =
                 Ok ());
           ]
       in
-      Alcotest.check outcomes "discarded" [ (id, J.Discarded) ] (drain r);
+      Alcotest.check outcomes "discarded"
+        [ (id, J.Failing); (id, J.Discarded) ]
+        (drain r);
       check_bool "unrun" false !ran;
       Alcotest.(check (list string))
         "expired" [ "expired" ]
@@ -505,8 +684,9 @@ let test_cancel_and_retry () =
                 else Ok ());
           ]
       in
-      Alcotest.check outcomes "only the one not cancelled ran"
-        [ (fails, J.Discarded) ]
+      Alcotest.check outcomes
+        "only the one not cancelled ran, the other settled"
+        [ (waiting, J.Cancelled); (fails, J.Failing); (fails, J.Discarded) ]
         (drain r);
       check_bool "a finished job is not cancelled" false
         (ok "cancel" (J.cancel conn ~now:(now ()) fails));
@@ -1070,17 +1250,22 @@ let test_each_attempt_is_counted_by_its_second () =
            stats);
       J.Runner.stop r)
 
-let test_delete_removes_any_job_but_a_running_one () =
+let test_delete_removes_a_settled_job () =
   with_table (fun target conn ->
       let now, _ = clock () in
       let kind = text "note" in
       let waiting = enqueue conn ~now:(now ()) kind "w" in
-      check_bool "a waiting job deleted" true
+      check_bool "a waiting job is not deleted" false
         (ok "delete" (J.delete conn ~now:(now ()) waiting));
-      check_bool "gone" true (Option.is_none (ok "find" (J.find conn waiting)));
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) waiting) : bool);
+      check_bool "nor a failing one" false
+        (ok "delete" (J.delete conn ~now:(now ()) waiting));
       let finished = enqueue conn ~now:(now ()) kind "f" in
       let r = runner ~now target [ J.handle kind done_ ] in
       ignore (drain r : (J.Id.t * J.state) list);
+      check_bool "a cancelled job deleted once settled" true
+        (ok "delete" (J.delete conn ~now:(now ()) waiting));
+      check_bool "gone" true (Option.is_none (ok "find" (J.find conn waiting)));
       check_bool "a finished job deleted" true
         (ok "delete" (J.delete conn ~now:(now ()) finished));
       check_bool "an unknown id is no deletion" false
@@ -1233,7 +1418,9 @@ let test_a_limit_per_partition () =
           (fun n (_, st, c) ->
             match st with
             | J.Running -> n + c
-            | Available | Blocked | Completed | Discarded | Cancelled -> n)
+            | Available | Blocked | Failing | Completed | Discarded | Cancelled
+              ->
+                n)
           0
           (ok "counts" (J.counts conn))
       in
@@ -1505,10 +1692,10 @@ let test_many_are_enqueued_at_once () =
 (* ------------------------------------------------------------------ *)
 (* Workflows *)
 
-let enqueue_after conn ~now ~waits_for kind arg =
+let enqueue_after ?until conn ~now ~waits_for kind arg =
   match
     Pg.Transaction.within conn (fun c ->
-        J.enqueue_after c ~now ~waits_for kind arg)
+        J.enqueue_after ?until c ~now ~waits_for kind arg)
   with
   | Ok id -> id
   | Error _ -> Alcotest.fail "enqueue_after"
@@ -1579,7 +1766,17 @@ let test_a_failed_row_cancels_what_waits_on_it () =
       cancelled after;
       J.Runner.stop r)
 
-let test_what_a_job_waits_for_may_be_gone_or_done () =
+let jobs_of_kind conn kind =
+  ok "count"
+    (Pg.run conn
+       (Rowtype.find ~params:Rowtype.text ~row:Rowtype.int
+          "select count(*)::int from spool_jobs where kind = $1")
+       kind)
+
+(* A job gone -- completed by a kind that keeps none -- or never given is no
+   job to wait for: the wait is refused and nothing written, where it once
+   counted as completed and ran at once. *)
+let test_a_job_waited_for_must_be_in_the_table () =
   with_table (fun target conn ->
       let now, _ = clock () in
       let gone = text ~keep:false "gone" in
@@ -1587,15 +1784,85 @@ let test_what_a_job_waits_for_may_be_gone_or_done () =
       let g = enqueue conn ~now:(now ()) gone "g" in
       let r = runner ~now target [ J.handle gone done_; J.handle next done_ ] in
       ignore (drain r : (J.Id.t * J.state) list);
-      let n = enqueue_after conn ~now:(now ()) ~waits_for:[ g ] next "n" in
-      Alcotest.check state "a completed job no longer kept is done" J.Available
-        (find conn n).state;
+      (match
+         Pg.Transaction.within conn (fun c ->
+             J.enqueue_after c ~now:(now ()) ~waits_for:[ g ] next "n")
+       with
+      | Error (`Unknown_jobs [ u ]) ->
+          check_bool "the job gone named" true (J.Id.equal u g)
+      | Ok _ -> Alcotest.fail "a wait on a job gone was written"
+      | Error _ -> Alcotest.fail "refused otherwise");
+      check_int "nothing written" 0 (jobs_of_kind conn "next");
       let c = enqueue conn ~now:(now ()) next "c" in
       ignore (ok "cancel" (J.cancel conn ~now:(now ()) c) : bool);
       let w = enqueue_after conn ~now:(now ()) ~waits_for:[ c ] next "w" in
-      Alcotest.check state "one waiting for a cancelled job is cancelled"
-        J.Cancelled (find conn w).state;
+      check_failing "one waiting for a cancelled job is cancelled" Cancelled
+        (find conn w);
       J.Runner.stop r)
+
+let test_a_kind_that_keeps_nothing_keeps_a_job_waited_for () =
+  with_table (fun target conn ->
+      let now, _ = clock () in
+      let gone = text ~keep:false "gone" in
+      let next = text "next" in
+      let g = enqueue conn ~now:(now ()) gone "g" in
+      let n = enqueue_after conn ~now:(now ()) ~waits_for:[ g ] next "n" in
+      let r = runner ~now target [ J.handle gone done_; J.handle next done_ ] in
+      ignore (drain r : (J.Id.t * J.state) list);
+      Alcotest.check state "the job waited for kept, completed" J.Completed
+        (find conn g).state;
+      Alcotest.check state "the waiting one ran" J.Completed (find conn n).state;
+      J.Runner.stop r)
+
+let test_a_job_waited_for_is_deleted_last () =
+  with_table (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "step" in
+      let a = enqueue conn ~now:(now ()) kind "a" in
+      let b = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] kind "b" in
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) a) : bool);
+      let r = runner ~now target [ J.handle kind done_ ] in
+      ignore (drain r : (J.Id.t * J.state) list);
+      J.Runner.stop r;
+      check_bool "refused while b waits for it" false
+        (ok "delete" (J.delete conn ~now:(now ()) a));
+      Alcotest.check state "a kept" J.Cancelled (find conn a).state;
+      check_bool "b deleted" true (ok "delete" (J.delete conn ~now:(now ()) b));
+      check_bool "then a" true (ok "delete" (J.delete conn ~now:(now ()) a)))
+
+(* Both finished past retention: the one waited for is kept while the one
+   waiting is there, so pruning never takes a row a wait reads. *)
+let test_pruning_keeps_a_job_waited_for () =
+  with_table (fun target conn ->
+      let now, at = clock () in
+      let kind = text "step" in
+      let a = enqueue conn ~now:(now ()) kind "a" in
+      let b = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] kind "b" in
+      let fail _ _ = Error (J.Discard "no") in
+      let r = runner ~now target [ J.handle kind fail ] in
+      ignore (drain r : (J.Id.t * J.state) list);
+      J.Runner.stop r;
+      Alcotest.check state "b cancelled with a" J.Cancelled (find conn b).state;
+      at := plus !at Mtime.Span.(15 * day);
+      let pruner = runner ~now target [ J.handle kind fail ] in
+      J.Runner.start pruner;
+      eventually "b pruned" (fun () ->
+          Option.is_none (ok "find" (J.find conn b)));
+      check_bool "a kept until a later pass" true
+        (Option.is_some (ok "find" (J.find conn a)));
+      J.Runner.stop pruner)
+
+let test_cancelling_a_blocked_job_cancels_it_and_what_waits_on_it () =
+  with_table (fun _ conn ->
+      let now, _ = clock () in
+      let kind = text "step" in
+      let a = enqueue conn ~now:(now ()) kind "a" in
+      let b = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] kind "b" in
+      let c = enqueue_after conn ~now:(now ()) ~waits_for:[ b ] kind "c" in
+      check_bool "cancelled" true (ok "cancel" (J.cancel conn ~now:(now ()) b));
+      check_failing "b" Cancelled (find conn b);
+      check_failing "c with it" Cancelled (find conn c);
+      Alcotest.check state "a untouched" J.Available (find conn a).state)
 
 let test_cancelling_a_job_cancels_what_waits_on_it () =
   with_table (fun _ conn ->
@@ -1604,7 +1871,63 @@ let test_cancelling_a_job_cancels_what_waits_on_it () =
       let a = enqueue conn ~now:(now ()) kind "a" in
       let b = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] kind "b" in
       ignore (ok "cancel" (J.cancel conn ~now:(now ()) a) : bool);
-      Alcotest.check state "cancelled with it" J.Cancelled (find conn b).state)
+      check_failing "cancelled with it" Cancelled (find conn b))
+
+(* Sessions of this case's database waiting on a lock another holds. *)
+let waiting_on_a_lock conn =
+  ok "pg_stat_activity"
+    (Pg.run conn
+       (Rowtype.find ~params:Rowtype.unit ~row:Rowtype.int
+          "select count(*)::int from pg_stat_activity where datname = \
+           current_database() and wait_event_type = 'Lock'")
+       ())
+
+(* The job waited for cancelled by another session while [enqueue_after]'s
+   transaction is still open: the cancel either commits before the edge it
+   cannot yet see, or waits for it, and the job must learn how its parent
+   ended either way. *)
+let test_a_job_waited_for_ending_as_it_is_enqueued_cancels_it () =
+  with_table (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "step" in
+      let a = enqueue conn ~now:(now ()) kind "a" in
+      let other = Db_target.connect target in
+      let watch = Db_target.connect target in
+      Fun.protect
+        ~finally:(fun () ->
+          Pg.close other;
+          Pg.close watch)
+        (fun () ->
+          let enqueued =
+            Pg.Transaction.within conn (fun c ->
+                match
+                  J.enqueue_after c ~now:(now ()) ~waits_for:[ a ] kind "b"
+                with
+                | Error _ as e -> e
+                | Ok b ->
+                    let cancelled =
+                      Eio.Fiber.fork_promise ~sw:(Db_target.sw ()) (fun () ->
+                          J.cancel other ~now:(now ()) a)
+                    in
+                    let rec settle () =
+                      if
+                        not
+                          (Eio.Promise.is_resolved cancelled
+                          || waiting_on_a_lock watch > 0)
+                      then begin
+                        Eio.Fiber.yield ();
+                        settle ()
+                      end
+                    in
+                    settle ();
+                    Ok (b, cancelled))
+          in
+          match enqueued with
+          | Error _ -> Alcotest.fail "enqueue_after"
+          | Ok (b, cancelled) ->
+              check_bool "a cancelled" true
+                (ok "cancel" (Eio.Promise.await_exn cancelled));
+              check_failing "b cancelled with it" Cancelled (find conn b)))
 
 let test_a_workflow_is_its_jobs_and_their_edges () =
   with_table (fun _ conn ->
@@ -1690,10 +2013,10 @@ let test_jobs_are_listed_newest_first_a_page_at_a_time () =
         (List.length (ok "jobs" (J.jobs conn ~queue:"other" ~limit:10)));
       ignore (ok "cancel" (J.cancel conn ~now:(now ()) other) : bool);
       check_int "by state" 1
-        (List.length (ok "jobs" (J.jobs conn ~state:J.Cancelled ~limit:10)));
+        (List.length (ok "jobs" (J.jobs conn ~state:J.Failing ~limit:10)));
       Alcotest.(check (list (triple string state int)))
-        "unfinished counts leave the cancelled out"
-        [ ("default", J.Available, 5) ]
+        "unfinished counts hold the failing, not yet settled"
+        [ ("default", J.Available, 5); ("other", J.Failing, 1) ]
         (ok "counts" (J.counts ~finished:false conn)))
 
 let test_a_runner_is_seen_at_each_heartbeat () =
@@ -1788,6 +2111,244 @@ let test_a_finished_job_runs_again_as_a_copy () =
                  | None -> Alcotest.fail "an id"))));
       J.Runner.stop r)
 
+(* ------------------------------------------------------------------ *)
+(* How a job ends *)
+
+(* What a kind's failed callback writes: its job's note, and how it ended,
+   then what [answer] says. *)
+let mark ?(answer = fun () -> Ok ()) conn note how =
+  match Pg.run conn write_row (note, J.Ending.to_string how) with
+  | Error e -> Error (J.Retry (Rowtype.error_to_string e))
+  | Ok () -> answer ()
+
+let marks conn =
+  ok "marks"
+    (Pg.run conn
+       (Rowtype.list ~params:Rowtype.unit
+          ~row:Rowtype.(t2 text text)
+          "select job, note from written order by job")
+       ())
+
+let check_marks what expected conn =
+  Alcotest.(check (list (pair string string))) what expected (marks conn)
+
+let test_failed_runs_once_for_each_ending () =
+  with_written (fun target conn ->
+      let now, at = clock () in
+      let kind = text ~max_attempts:2 "note" in
+      let discarded = enqueue conn ~now:(now ()) kind "discarded" in
+      let exhausted = enqueue conn ~now:(now ()) kind "exhausted" in
+      let expired =
+        enqueue conn ~now:(now ())
+          ~after:Mtime.Span.(10 * s)
+          ~expires_at:(plus (now ()) Mtime.Span.s)
+          kind "expired"
+      in
+      let cancelled =
+        enqueue conn ~now:(now ()) ~after:Mtime.Span.hour kind "cancelled"
+      in
+      let waits =
+        enqueue_after conn ~now:(now ()) ~waits_for:[ cancelled ] kind "waits"
+      in
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) cancelled) : bool);
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~failed:(fun conn note how -> mark conn note how)
+              (fun _ note ->
+                if String.equal note "discarded" then Error (J.Discard "no")
+                else Error (J.Retry "not yet"));
+          ]
+      in
+      ignore (drain r : (J.Id.t * J.state) list);
+      at := plus !at Mtime.Span.min;
+      ignore (drain r : (J.Id.t * J.state) list);
+      check_marks "each written once, as it ended"
+        [
+          ("cancelled", "cancelled");
+          ("discarded", "discarded");
+          ("exhausted", "exhausted");
+          ("expired", "expired");
+          ("waits", "cancelled");
+        ]
+        conn;
+      List.iter
+        (fun (what, id, st) ->
+          Alcotest.check state what st (find conn id).state)
+        [
+          ("discarded", discarded, J.Discarded);
+          ("exhausted", exhausted, J.Discarded);
+          ("expired", expired, J.Discarded);
+          ("cancelled", cancelled, J.Cancelled);
+          ("what waited on it", waits, J.Cancelled);
+        ];
+      Alcotest.(check (option ending))
+        "how it ended, kept once settled" (Some J.Ending.Exhausted)
+        (find conn exhausted).ending;
+      J.Runner.stop r)
+
+(* The job settles with the callback's write or not at all: a callback that
+   fails or raises leaves it failing, its write rolled back, and is tried
+   again until it commits. *)
+let test_a_job_settles_only_with_its_failed_write () =
+  with_written (fun target conn ->
+      let now, at = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "x" in
+      let answers =
+        ref
+          [
+            (fun () -> raise (Write_raised "a secret"));
+            (fun () -> Error (J.Retry "the ledger is down"));
+          ]
+      in
+      let answer () =
+        match !answers with
+        | first :: rest ->
+            answers := rest;
+            first ()
+        | [] -> Ok ()
+      in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~failed:(fun conn note how -> mark ~answer conn note how)
+              (fun _ _ -> Error (J.Discard "no"));
+          ]
+      in
+      Alcotest.check outcomes "its callback raised"
+        [ (id, J.Failing); (id, J.Failing) ]
+        (drain r);
+      check_failing "not settled" Discarded (find conn id);
+      check_marks "its write rolled back" [] conn;
+      (match List.rev (find conn id).errors with
+      | f :: _ ->
+          check_bool "named by its constructor" true
+            (String.ends_with ~suffix:"Write_raised raised" f.reason)
+      | [] -> Alcotest.fail "no reason");
+      Alcotest.(check (option string))
+        "a failing job is not retried" None
+        (Option.map J.Id.to_string (ok "retry" (J.retry conn ~now:(now ()) id)));
+      check_bool "nor cancelled" false
+        (ok "cancel" (J.cancel conn ~now:(now ()) id));
+      at := plus !at Mtime.Span.min;
+      Alcotest.check outcomes "it answered a retry"
+        [ (id, J.Failing) ]
+        (drain r);
+      check_marks "still nothing written" [] conn;
+      at := plus !at Mtime.Span.min;
+      Alcotest.check outcomes "then committed" [ (id, J.Discarded) ] (drain r);
+      check_marks "written with the settling" [ ("x", "discarded") ] conn;
+      J.Runner.stop r)
+
+let test_a_failed_callback_may_owe_nothing () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" in
+      let id = enqueue conn ~now:(now ()) kind "x" in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~failed:(fun _ _ _ -> Error (J.Discard "its order is gone"))
+              (fun _ _ -> Error (J.Discard "no"));
+          ]
+      in
+      Alcotest.check outcomes "settled"
+        [ (id, J.Failing); (id, J.Discarded) ]
+        (drain r);
+      check_marks "nothing written" [] conn;
+      (match List.rev (find conn id).errors with
+      | f :: _ -> Alcotest.(check string) "why" "its order is gone" f.reason
+      | [] -> Alcotest.fail "no reason");
+      J.Runner.stop r)
+
+(* A runner gone mid-attempt on the last attempt, and one gone mid-settling:
+   each lease lapses, and another runner settles the job. *)
+let test_a_lapsed_lease_is_settled_by_another_runner () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text ~max_attempts:1 "note" in
+      let last = enqueue conn ~now:(now ()) kind "last" in
+      let settling = enqueue conn ~now:(now ()) kind "settling" in
+      Db_target.exec conn
+        (Printf.sprintf
+           "update spool_jobs set state = 'running', runner = 'gone', attempt \
+            = 1, lease_ends_at = '2000-01-01' where id = %s"
+           (J.Id.to_string last));
+      Db_target.exec conn
+        (Printf.sprintf
+           "update spool_jobs set state = 'running', runner = 'gone', attempt \
+            = 1, ending = 'discarded', lease_ends_at = '2000-01-01' where id = \
+            %s"
+           (J.Id.to_string settling));
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~failed:(fun conn note how -> mark conn note how)
+              done_;
+          ]
+      in
+      ignore (drain r : (J.Id.t * J.state) list);
+      check_marks "each settled once"
+        [ ("last", "exhausted"); ("settling", "discarded") ]
+        conn;
+      Alcotest.check state "the last attempt's" J.Discarded
+        (find conn last).state;
+      check_int "its attempts as they were" 1 (find conn settling).attempt;
+      J.Runner.stop r)
+
+(* A batch's last step waits for every job to end however it ends, and runs
+   once each failed one's write has committed; one waiting for completion is
+   cancelled instead. *)
+let test_a_job_may_wait_for_every_end () =
+  with_written (fun target conn ->
+      let now, _ = clock () in
+      let kind = text "note" and last = text "last" in
+      let a = enqueue conn ~now:(now ()) ~after:Mtime.Span.hour kind "a" in
+      let b = enqueue conn ~now:(now ()) kind "b" in
+      let f =
+        enqueue_after ~until:J.All_ended conn ~now:(now ()) ~waits_for:[ a; b ]
+          last "f"
+      in
+      let g = enqueue_after conn ~now:(now ()) ~waits_for:[ a ] last "g" in
+      let seen = ref [] in
+      let r =
+        runner ~now target
+          [
+            J.handle kind
+              ~failed:(fun conn note how -> mark conn note how)
+              done_;
+            J.handle last
+              ~failed:(fun conn note how -> mark conn note how)
+              (fun _ _ ->
+                seen := marks conn;
+                Ok ());
+          ]
+      in
+      Alcotest.check outcomes "b alone ran" [ (b, J.Completed) ] (drain r);
+      ignore (ok "cancel" (J.cancel conn ~now:(now ()) a) : bool);
+      Alcotest.check state "f waits on while a fails" J.Blocked
+        (find conn f).state;
+      check_failing "g cancelled with a" Cancelled (find conn g);
+      ignore (drain r : (J.Id.t * J.state) list);
+      Alcotest.check state "a settled" J.Cancelled (find conn a).state;
+      Alcotest.check state "f ran" J.Completed (find conn f).state;
+      Alcotest.(check (list (pair string string)))
+        "after a's write committed"
+        [ ("a", "cancelled") ]
+        (List.filter (fun (note, _) -> String.equal note "a") !seen);
+      let h =
+        enqueue_after ~until:J.All_ended conn ~now:(now ()) ~waits_for:[ a ]
+          last "h"
+      in
+      Alcotest.check state "one ended already releases it" J.Available
+        (find conn h).state;
+      J.Runner.stop r)
+
 let () =
   Db_target.required ~suite:"spool";
   Eio_main.run @@ fun env ->
@@ -1821,6 +2382,17 @@ let () =
             test_discard_uses_no_attempt;
           Alcotest.test_case "a raise is a retry named by its constructor"
             `Quick test_a_raise_is_a_retry_named_by_its_constructor;
+          Alcotest.test_case "a write commits with the completion" `Quick
+            test_a_write_commits_with_the_completion;
+          Alcotest.test_case "a write that fails rolls back and is the failure"
+            `Quick test_a_write_that_fails_rolls_back_and_is_the_failure;
+          Alcotest.test_case "a write that raises rolls back and is retried"
+            `Quick test_a_write_that_raises_rolls_back_and_is_retried;
+          Alcotest.test_case "a write discards" `Quick test_a_write_discards;
+          Alcotest.test_case "a write is not made without the lease" `Quick
+            test_a_write_is_not_made_without_the_lease;
+          Alcotest.test_case "a kind that keeps nothing commits its write"
+            `Quick test_a_kind_that_keeps_nothing_commits_its_write;
           Alcotest.test_case "a timeout is a failure" `Quick
             test_a_timeout_is_a_failure;
           Alcotest.test_case "a payload that no longer decodes is discarded"
@@ -1874,8 +2446,8 @@ let () =
             test_a_runner_is_seen_at_each_heartbeat;
           Alcotest.test_case "each attempt is counted by its second" `Quick
             test_each_attempt_is_counted_by_its_second;
-          Alcotest.test_case "delete removes any job but a running one" `Quick
-            test_delete_removes_any_job_but_a_running_one;
+          Alcotest.test_case "delete removes a settled job" `Quick
+            test_delete_removes_a_settled_job;
         ] );
       ( "limits",
         [
@@ -1918,12 +2490,37 @@ let () =
             test_a_summary_runs_once_after_every_row;
           Alcotest.test_case "a failed row cancels what waits on it" `Quick
             test_a_failed_row_cancels_what_waits_on_it;
-          Alcotest.test_case "what a job waits for may be gone or done" `Quick
-            test_what_a_job_waits_for_may_be_gone_or_done;
+          Alcotest.test_case "a job waited for must be in the table" `Quick
+            test_a_job_waited_for_must_be_in_the_table;
+          Alcotest.test_case "a kind that keeps nothing keeps a job waited for"
+            `Quick test_a_kind_that_keeps_nothing_keeps_a_job_waited_for;
+          Alcotest.test_case "a job waited for is deleted last" `Quick
+            test_a_job_waited_for_is_deleted_last;
+          Alcotest.test_case "pruning keeps a job waited for" `Quick
+            test_pruning_keeps_a_job_waited_for;
+          Alcotest.test_case
+            "cancelling a blocked job cancels it and what waits on it" `Quick
+            test_cancelling_a_blocked_job_cancels_it_and_what_waits_on_it;
+          Alcotest.test_case
+            "a job waited for ending as it is enqueued cancels it" `Quick
+            test_a_job_waited_for_ending_as_it_is_enqueued_cancels_it;
           Alcotest.test_case "cancelling a job cancels what waits on it" `Quick
             test_cancelling_a_job_cancels_what_waits_on_it;
           Alcotest.test_case "a workflow is its jobs and their edges" `Quick
             test_a_workflow_is_its_jobs_and_their_edges;
+        ] );
+      ( "how a job ends",
+        [
+          Alcotest.test_case "failed runs once for each ending" `Quick
+            test_failed_runs_once_for_each_ending;
+          Alcotest.test_case "a job settles only with its failed write" `Quick
+            test_a_job_settles_only_with_its_failed_write;
+          Alcotest.test_case "a failed callback may owe nothing" `Quick
+            test_a_failed_callback_may_owe_nothing;
+          Alcotest.test_case "a lapsed lease is settled by another runner"
+            `Quick test_a_lapsed_lease_is_settled_by_another_runner;
+          Alcotest.test_case "a job may wait for every end" `Quick
+            test_a_job_may_wait_for_every_end;
         ] );
       ( "an operator's screen",
         [

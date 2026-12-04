@@ -3,7 +3,7 @@
    The suite needs a Postgres server, named by SPOOL_TEST_PG, which
    `make test` sets after bringing the tests' own container up. A bare
    `dune test` leaves it unset, and the suite skips itself and SAYS so,
-   rather than failing on a machine with no Docker or passing without having
+   rather than failing on a machine with no Podman or passing without having
    run. *)
 
 let base = Sys.getenv_opt "SPOOL_TEST_PG"

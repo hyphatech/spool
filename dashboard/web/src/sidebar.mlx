@@ -21,6 +21,7 @@ let count_of ~(counts : Api.queue_count array) ~(day : Api.day array)
   | Available -> Some (sum (fun (c : Api.queue_count) -> c.available) counts)
   | Blocked -> Some (sum (fun (c : Api.queue_count) -> c.blocked) counts)
   | Running -> Some (sum (fun (c : Api.queue_count) -> c.running) counts)
+  | Failing -> Some (sum (fun (c : Api.queue_count) -> c.failing) counts)
   | Completed -> Some (sum (fun (d : Api.day) -> d.completed) day)
   | Discarded -> Some (sum (fun (d : Api.day) -> d.discarded) day)
   | Cancelled -> None
@@ -34,6 +35,7 @@ let dot (state : Page.state) =
   | Available -> "bg-muted"
   | Blocked -> "border border-muted"
   | Running -> "bg-accent"
+  | Failing -> "bg-warning"
   | Completed -> "bg-success"
   | Discarded -> "bg-danger"
   | Cancelled -> "bg-separator"
@@ -41,7 +43,7 @@ let dot (state : Page.state) =
 let in_day (state : Page.state) =
   match state with
   | Completed | Discarded -> "last 24h"
-  | Available | Blocked | Running | Cancelled -> ""
+  | Available | Blocked | Running | Failing | Cancelled -> ""
 
 let heading text =
   <h2 class_="t-label px-2.5 pb-1.5 text-muted">(Jsx.string text)</h2>
@@ -199,8 +201,8 @@ let%component make ~(counts : Api.queue_count array) ~(day : Api.day array)
           </div>)
       </For>
     </section>
-    <section aria_label="Workers" class_="flex flex-col gap-0.5">
-      (heading "Workers")
+    <section aria_label="Runners" class_="flex flex-col gap-0.5">
+      (heading "Runners")
       <For
         each=(S.get runners)
         fallback=(<p class_="px-2.5 text-sm text-muted">

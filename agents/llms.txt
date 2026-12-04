@@ -16,7 +16,7 @@
 - [The runner](pages/guide/runner.md)
 - [In a Spindle application](pages/guide/spindle.md)
 - [Operating a queue](pages/guide/operating.md)
-- [The dashboard](pages/guide/dashboard.md)
+- [The dashboard](pages/guide/dashboard.md): Watch and steer the queue, live, from a page of your own application.
 - [Limiting a queue](pages/guide/limiting.md)
 - [Recurring jobs](pages/guide/schedules.md)
 - [Workflows](pages/guide/workflows.md)

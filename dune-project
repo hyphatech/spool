@@ -51,7 +51,8 @@
   (merlin (and :with-dev-setup (>= 5.6-504)))
   (ocaml-lsp-server (and :with-dev-setup (>= 1.25.0)))
   (ocamlformat (and :with-dev-setup (= 0.29.0)))
-  (odoc (and :with-dev-setup (>= 3.2.1)))))
+  (odoc (and :with-dev-setup (>= 3.2.1)))
+  (rowtype-migrate (and :with-dev-setup (>= 0.10.0) (< 0.11.0)))))
 
 (package
  (name spool-dashboard)
@@ -80,9 +81,9 @@
   ; tests; nothing of it is installed, since the bundle is.
   (melange (and :with-test (>= 7.0.1-55)))
   (mlx (and :with-test (>= 0.11)))
-  (ppx_solidtype (and :with-test (>= 0.11.1) (< 0.12.0)))
-  (solidtype (and :with-test (>= 0.11.1) (< 0.12.0)))
-  (solidtype-heroui (and :with-test (>= 0.11.1) (< 0.12.0)))
-  (solidtype-rhp (and :with-test (>= 0.11.1) (< 0.12.0)))
-  (solidtype-gravity-icons (and :with-test (>= 0.11.1) (< 0.12.0)))
-  (ocamlformat-mlx (and :with-dev-setup (= 0.29.0.1)))))
+  (ppx_solidtype (and :with-test (>= 0.15.2) (< 0.16.0)))
+  (solidtype (and :with-test (>= 0.15.2) (< 0.16.0)))
+  (solidtype-heroui (and :with-test (>= 0.15.2) (< 0.16.0)))
+  (solidtype-rhp (and :with-test (>= 0.15.2) (< 0.16.0)))
+  (solidtype-gravity-icons (and :with-test (>= 0.15.2) (< 0.16.0)))
+  (ocamlformat-mlx (and :with-dev-setup (= 0.29.0.2)))))

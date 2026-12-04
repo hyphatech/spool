@@ -12,6 +12,8 @@ import holdSpoolKeys from "@migrations/20261116000003_hold_spool_keys.sql?raw";
 import createSpoolDependencies from "@migrations/20261116000004_create_spool_dependencies.sql?raw";
 import markSensitiveJobs from "@migrations/20261116000005_mark_sensitive_jobs.sql?raw";
 import indexSpoolFinishes from "@migrations/20261116000006_index_spool_finishes.sql?raw";
+import referenceWaitedForJobs from "@migrations/20261203000000_reference_waited_for_jobs.sql?raw";
+import endJobsThroughFailing from "@migrations/20261204000000_end_jobs_through_failing.sql?raw";
 
 spool keeps its jobs in one table, `spool_jobs` (`Spool.table`), and what
 its runners share beside them in more, all made by its own
@@ -44,7 +46,7 @@ migration that broke one before a job does:
 
 ## States
 
-Six states, and the rest derived: *scheduled* is `available` with a later
+Seven states, and the rest derived: *scheduled* is `available` with a later
 `scheduled_at`, *retrying* is `available` with an attempt made.
 
 | State | What it means |
@@ -52,9 +54,10 @@ Six states, and the rest derived: *scheduled* is `available` with a later
 | `available` | waiting, or scheduled, or to be retried |
 | `blocked` | waiting for jobs it was enqueued after |
 | `running` | claimed by a runner, under its lease |
+| `failing` | ended without completing, as `ending` says, until a runner settles it |
 | `completed` | its handler answered `Ok` |
-| `discarded` | failed on its last attempt, expired, or given up |
-| `cancelled` | cancelled by an operator |
+| `discarded` | failed other than by cancelling, and settled |
+| `cancelled` | cancelled, or what it waited for failed, and settled |
 
 ## Columns
 
@@ -64,7 +67,9 @@ Six states, and the rest derived: *scheduled* is `available` with a later
 | `kind` | What runs it: a kind's name, its identity, so a changed payload shape is a new kind. |
 | `payload` | What the job is given: an object, as its kind's description wrote it. |
 | `priority` | 0 to 9, 0 first: before the instant and the order of enqueueing. |
-| `state` | One of the six above. |
+| `state` | One of the seven above. |
+| `ending` | How it ended without completing: `exhausted`, `discarded`, `expired` or `cancelled`. |
+| `waits_until` | What a blocked job waits for of the jobs it waits for: every one `completed`, or every one `ended`. |
 | `attempt` | Attempts begun: raised by the claim, so a job that kills its process uses one. |
 | `max_attempts` | Its kind's attempts, when it was written. |
 | `scheduled_at` | When it may run next. |
@@ -116,5 +121,9 @@ database's clock.
 <Code code={markSensitiveJobs} lang="sql" title="migrations/20261116000005_mark_sensitive_jobs.sql" />
 
 <Code code={indexSpoolFinishes} lang="sql" title="migrations/20261116000006_index_spool_finishes.sql" />
+
+<Code code={referenceWaitedForJobs} lang="sql" title="migrations/20261203000000_reference_waited_for_jobs.sql" />
+
+<Code code={endJobsThroughFailing} lang="sql" title="migrations/20261204000000_end_jobs_through_failing.sql" />
 
 </details>
