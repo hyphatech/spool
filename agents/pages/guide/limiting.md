@@ -27,7 +27,7 @@ A kind names the partition each of its jobs is in, from its payload:
 ```ocaml
 let charge =
   Spool.Kind.make ~queue:"payments" ~partition:(fun c -> c.customer)
-    "charge" charge_json
+    "charge" charge_shape
 ```
 
 With `~per_partition:true`, `running` and `rate` hold for each partition:

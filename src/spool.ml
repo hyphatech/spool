@@ -141,7 +141,7 @@ type failed = { attempt : int; at : Ptime.t; reason : string }
 (* A failed attempt's instant as the errors column writes it, whole epoch
    milliseconds, which an operator reads in the row: the statements that
    append one write it so, and this is the one reading of it. *)
-let at_json =
+let at_shape =
   let ms_ps = 1_000_000_000L and day_ms = 86_400_000 in
   Wiretype.kind ~kind:"epoch milliseconds"
     ~parse:(fun ms ->
@@ -155,17 +155,17 @@ let at_json =
       (d * day_ms) + Int64.to_int (Int64.div ps ms_ps))
     Wiretype.int
 
-let failed_json =
+let failed_shape =
   Wiretype.Object.map ~kind:"failed" (fun attempt at reason ->
       { attempt; at; reason })
   |> Wiretype.Object.mem "attempt" Wiretype.int ~enc:(fun (f : failed) ->
       f.attempt)
-  |> Wiretype.Object.mem "at" at_json ~enc:(fun (f : failed) -> f.at)
+  |> Wiretype.Object.mem "at" at_shape ~enc:(fun (f : failed) -> f.at)
   |> Wiretype.Object.mem "reason" Wiretype.string ~enc:(fun (f : failed) ->
       f.reason)
   |> Wiretype.Object.finish
 
-let errors_json = Wiretype.list failed_json
+let errors_shape = Wiretype.list failed_shape
 
 (* What an attempt came to, as the statistics count it. *)
 type stat_outcome = Counted_completed | Counted_retried | Counted_discarded
@@ -1190,7 +1190,7 @@ let enqueue ?at ?after ?priority ?unique ?unique_for ?expires_at conn ~now
     let* text =
       Result.map_error
         (fun m -> `Unencodable m)
-        (Wiretype.encode kind.payload payload)
+        (Wiretype.Json.encode kind.payload payload)
     in
     (* A period without a key holds for the kind: the empty key. *)
     let unique =
@@ -1244,7 +1244,7 @@ let enqueue_many ?at ?after ?priority ?unique ?expires_at conn ~now
           match key with
           | Some k when Hashtbl.mem seen k -> rows acc rest
           | Some _ | None -> (
-              match Wiretype.encode kind.payload p with
+              match Wiretype.Json.encode kind.payload p with
               | Error m -> Error (`Unencodable m)
               | Ok text ->
                   Option.iter (fun k -> Hashtbl.replace seen k ()) key;
@@ -1304,7 +1304,7 @@ let info_of_row
         errors ),
       payload,
       ending ) =
-  match Wiretype.decode errors_json errors with
+  match Wiretype.Json.decode errors_shape errors with
   | Error problems ->
       Error
         (`Db
@@ -1376,7 +1376,7 @@ let enqueue_after ?at ?after ?priority ?expires_at ?(until = All_completed) conn
     let* text =
       Result.map_error
         (fun m -> `Unencodable m)
-        (Wiretype.encode kind.payload payload)
+        (Wiretype.Json.encode kind.payload payload)
     in
     (* Read under a share lock, so a job waited for ends before this
        transaction, and is seen ended, or after it, and sees the wait. *)
@@ -1649,7 +1649,7 @@ module Schedule = struct
     let priority = Option.value priority ~default:kind.priority in
     if priority < 0 || priority > 9 then refuse "a priority is 0 to 9";
     let payload_text =
-      match Wiretype.encode kind.payload payload with
+      match Wiretype.Json.encode kind.payload payload with
       | Ok text -> text
       | Error e ->
           refuse
@@ -1699,7 +1699,7 @@ module Schedule = struct
 end
 
 (* A runner's queues as its row writes them, and the one reading of them. *)
-let runner_queues_json =
+let runner_queues_shape =
   Wiretype.list
     (Wiretype.Object.map ~kind:"queue" (fun queue slots -> (queue, slots))
     |> Wiretype.Object.mem "queue" Wiretype.string ~enc:fst
@@ -1764,7 +1764,7 @@ module Runner = struct
     let rec read acc = function
       | [] -> Ok (List.rev acc)
       | (id, host, pid, queues, started_at, seen_at) :: rest -> (
-          match Wiretype.decode runner_queues_json queues with
+          match Wiretype.Json.decode runner_queues_shape queues with
           | Error problems ->
               Error
                 (`Db
@@ -2040,7 +2040,7 @@ module Runner = struct
      the calling fiber: a runner's own, or the test's in [drain]. *)
   let run_attempt t (Handler { kind; work; _ })
       ((id, _, payload, attempt, max_attempts, inserted_at, _, _) : claimed) =
-    match Wiretype.decode kind.payload payload with
+    match Wiretype.Json.decode kind.payload payload with
     | Error problems ->
         Failed
           (Discard
@@ -2250,7 +2250,7 @@ module Runner = struct
       match failed with
       | None -> use t (fun c -> settle c None)
       | Some f -> (
-          match Wiretype.decode kind.payload payload with
+          match Wiretype.Json.decode kind.payload payload with
           | Error problems ->
               Error
                 (`Callback
@@ -2576,7 +2576,7 @@ module Runner = struct
        | Error e -> Log.warn (fun m -> m "renewing leases failed: %s" (words e)));
     let now = t.now () in
     let queues =
-      Wiretype.encode runner_queues_json
+      Wiretype.Json.encode runner_queues_shape
         (List.map (fun (q : queue) -> (q.qname, q.slots)) t.queues)
     in
     (match queues with

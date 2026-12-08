@@ -34,7 +34,7 @@ let action_name = function
   | Set_limits -> "set_limits"
   | Run_schedule -> "run_schedule"
 
-let id_json =
+let id_shape =
   Wiretype.kind ~kind:"job_id" ~doc:"A job's id, as spool writes it."
     ~parse:(fun s ->
       match Spool.Id.of_string s with
@@ -99,7 +99,7 @@ type moment = {
 [@@deriving wiretype]
 
 type job = {
-  id : Spool.Id.t; [@with id_json]
+  id : Spool.Id.t; [@with id_shape]
   queue : string;
   kind : string;
   state : state;
@@ -186,8 +186,8 @@ let job ?minute (i : Spool.info) =
   }
 
 type edge = {
-  job : Spool.Id.t; [@with id_json]
-  waits_for : Spool.Id.t; [@with id_json]
+  job : Spool.Id.t; [@with id_shape]
+  waits_for : Spool.Id.t; [@with id_shape]
 }
 [@@deriving wiretype]
 
@@ -217,7 +217,7 @@ let detail (i : Spool.info) (w : Spool.workflow) =
       (match i.payload with
       | None -> Hidden
       | Some text -> (
-          match Wiretype.decode Wiretype.Value.json text with
+          match Wiretype.Json.decode Wiretype.Value.shape text with
           | Ok value -> Shown { value }
           | Error _ -> Shown { value = Wiretype.Value.String text }));
     workflow = List.map job w.jobs;
@@ -260,12 +260,12 @@ let queue_counts rows =
 
 (* A period past this many milliseconds is more nanoseconds than a span
    holds. *)
-let per_ms_json =
+let per_ms_shape =
   Wiretype.int_bounded ~min:0
     ~max:(Int64.to_int (Int64.div Int64.max_int 1_000_000L))
     ()
 
-type rate = { attempts : int; per_ms : int [@with per_ms_json] }
+type rate = { attempts : int; per_ms : int [@with per_ms_shape] }
 [@@deriving wiretype]
 
 let ms_of span =
@@ -439,14 +439,14 @@ let chart ~until ~minutes ~day:in_day =
 
 type selection = {
   ids : Spool.Id.t list;
-      [@with Wiretype.list ~min_items:1 ~max_items:500 id_json]
+      [@with Wiretype.list ~min_items:1 ~max_items:500 id_shape]
 }
 [@@deriving wiretype]
 
 type outcome = {
-  applied : Spool.Id.t list; [@with Wiretype.list id_json]
-  skipped : Spool.Id.t list; [@with Wiretype.list id_json]
+  applied : Spool.Id.t list; [@with Wiretype.list id_shape]
+  skipped : Spool.Id.t list; [@with Wiretype.list id_shape]
 }
 [@@deriving wiretype]
 
-type enqueued = { id : Spool.Id.t [@with id_json] } [@@deriving wiretype]
+type enqueued = { id : Spool.Id.t [@with id_shape] } [@@deriving wiretype]

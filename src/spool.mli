@@ -9,7 +9,7 @@
     it once in the table however often it was attempted:
 
     {[
-    let receipt = Spool.Kind.make ~queue:"mail" "receipt.send" order_json
+    let receipt = Spool.Kind.make ~queue:"mail" "receipt.send" order_shape
 
     (* in the transaction that took the order *)
     let* _ = Spool.enqueue conn ~now ~unique:order.id receipt order in

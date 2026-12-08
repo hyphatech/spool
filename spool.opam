@@ -14,14 +14,14 @@ depends: [
   "rowtype" {>= "0.10.0" & < "0.11.0"}
   "rowtype-postgres" {>= "0.10.0" & < "0.11.0"}
   "ptime" {>= "1.2.0"}
-  "wiretype" {>= "0.7.0" & < "0.8.0"}
+  "wiretype" {>= "0.8.0" & < "0.9.0"}
   "eio" {>= "1.5"}
   "logs" {>= "0.10.0"}
   "mtime" {>= "2.1.0"}
   "timedesc" {>= "3.1.2"}
   "eio_main" {with-test & >= "1.5"}
   "alcotest" {with-test & >= "1.9.1"}
-  "hypha-litany" {with-dev-setup & >= "1.3.0" & < "2.0.0"}
+  "hypha-litany" {with-dev-setup & >= "1.6.0" & < "2.0.0"}
   "merlin" {with-dev-setup & >= "5.6-504"}
   "ocaml-lsp-server" {with-dev-setup & >= "1.25.0"}
   "ocamlformat" {with-dev-setup & = "0.29.0"}

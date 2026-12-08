@@ -7,19 +7,19 @@ module Log = (val Logs.src_log src : Logs.LOG)
 type stream
 
 let counts : (Wire.queue_count list, stream) Spindle.Event.kind =
-  Spindle.Event.json "counts" (Wiretype.list Wire.queue_count_json)
+  Spindle.Event.json "counts" (Wiretype.list Wire.queue_count_shape)
 
 let queues : (Wire.queue list, stream) Spindle.Event.kind =
-  Spindle.Event.json "queues" (Wiretype.list Wire.queue_json)
+  Spindle.Event.json "queues" (Wiretype.list Wire.queue_shape)
 
 let runners : (Wire.runner list, stream) Spindle.Event.kind =
-  Spindle.Event.json "runners" (Wiretype.list Wire.runner_json)
+  Spindle.Event.json "runners" (Wiretype.list Wire.runner_shape)
 
 let schedules : (Wire.schedule list, stream) Spindle.Event.kind =
-  Spindle.Event.json "schedules" (Wiretype.list Wire.schedule_json)
+  Spindle.Event.json "schedules" (Wiretype.list Wire.schedule_shape)
 
 let chart : (Wire.chart, stream) Spindle.Event.kind =
-  Spindle.Event.json "chart" Wire.chart_json
+  Spindle.Event.json "chart" Wire.chart_shape
 
 (* The page's build, by the name of its script, which its content's hash is
    in: what a page open across an upgrade reads to know it is out of date. *)
@@ -27,7 +27,7 @@ let build : (string, stream) Spindle.Event.kind =
   Spindle.Event.json "build" Wiretype.string
 
 let allowed : (Wire.action list, stream) Spindle.Event.kind =
-  Spindle.Event.json "allowed" (Wiretype.list Wire.action_json)
+  Spindle.Event.json "allowed" (Wiretype.list Wire.action_shape)
 
 let build_name =
   List.find_opt

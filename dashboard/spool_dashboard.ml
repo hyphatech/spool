@@ -79,7 +79,7 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
   let live = Live.create ~mono_clock ~stream_for in
   let html = page ~at in
   let file = Path.rest "file" in
-  let id = Path.param "id" Wire.id_json in
+  let id = Path.param "id" Wire.id_shape in
   let queue = Path.string "queue" in
   let schedule = Path.string "schedule" in
   let api = Path.(at / s "api") in
@@ -96,11 +96,11 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
     let name = Wire.action_name action in
     Spindle.post ~summary ~refuses:(codes action)
       Path.(api / s "jobs" / s name)
-      (Spindle.Returns.json Wire.outcome_json)
+      (Spindle.Returns.json Wire.outcome_shape)
       (let+ () = allowed action
        and+ pool = pool
        and+ now = Spindle.now
-       and+ (selection : Wire.selection) = Spindle.json Wire.selection_json in
+       and+ (selection : Wire.selection) = Spindle.json Wire.selection_shape in
        Spindle_postgres.Pool.transaction pool (fun conn ->
            List.fold_left
              (fun acc job ->
@@ -166,15 +166,15 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
             ~allowed:(List.filter may_do Wire.actions)));
     Spindle.get ~summary:"Jobs, newest first" ~refuses:(codes View)
       Path.(api / s "jobs")
-      (Spindle.Returns.json (Wiretype.list Wire.job_json))
+      (Spindle.Returns.json (Wiretype.list Wire.job_shape))
       (let+ () = allowed View
        and+ pool = pool
-       and+ state = Spindle.Query.optional "state" Wire.state_json
+       and+ state = Spindle.Query.optional "state" Wire.state_shape
        and+ queue = Spindle.Query.optional "queue" Wiretype.string
        and+ kind = Spindle.Query.optional "kind" Wiretype.string
-       and+ before = Spindle.Query.optional "before" Wire.id_json
+       and+ before = Spindle.Query.optional "before" Wire.id_shape
        and+ minute = Spindle.Query.optional "minute" Wiretype.instant
-       and+ ended = Spindle.Query.default "ended" Wire.ended_json Wire.Either
+       and+ ended = Spindle.Query.default "ended" Wire.ended_shape Wire.Either
        and+ limit =
          Spindle.Query.default "limit"
            (Wiretype.int_bounded ~min:1 ~max:200 ())
@@ -208,7 +208,7 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
     Spindle.get ~summary:"A job, its attempts and its workflow"
       ~refuses:(not_found :: codes View)
       Path.(api / s "jobs" / id)
-      (Spindle.Returns.json Wire.detail_json)
+      (Spindle.Returns.json Wire.detail_shape)
       (let+ () = allowed View and+ pool = pool and+ id = Spindle.param id in
        match
          Spindle_postgres.Pool.use pool (fun conn ->
@@ -239,7 +239,7 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
        and+ pool = pool
        and+ now = Spindle.now
        and+ queue = Spindle.param queue
-       and+ (limits : Wire.limits) = Spindle.json Wire.limits_json in
+       and+ (limits : Wire.limits) = Spindle.json Wire.limits_shape in
        match
          Spindle_postgres.Pool.use pool (fun conn ->
              Spool.Queue.set_limits conn ~now ~running:limits.running
@@ -255,7 +255,7 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
     Spindle.post ~summary:"Run a schedule now"
       ~refuses:(not_found :: codes Run_schedule)
       Path.(api / s "schedules" / schedule / s "run")
-      (Spindle.Returns.json Wire.enqueued_json)
+      (Spindle.Returns.json Wire.enqueued_shape)
       (let+ () = allowed Run_schedule
        and+ pool = pool
        and+ now = Spindle.now
@@ -273,7 +273,7 @@ let routes ?(at = Path.(s "spool")) ?(stream_for = stream_for_default) ~operator
     Spindle.post ~summary:"Run a job again, as a copy"
       ~refuses:(not_found :: codes Run_again)
       Path.(api / s "jobs" / id / s "again")
-      (Spindle.Returns.json Wire.enqueued_json)
+      (Spindle.Returns.json Wire.enqueued_shape)
       (let+ () = allowed Run_again
        and+ pool = pool
        and+ now = Spindle.now

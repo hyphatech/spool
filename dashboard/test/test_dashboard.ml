@@ -394,7 +394,7 @@ let test_jobs_are_paged_newest_first () =
       let listed target =
         let r = call app `GET target in
         check_int target 200 (Spindle_http.Status.to_int r.status);
-        match Wiretype.decode listed_ids r.body with
+        match Wiretype.Json.decode listed_ids r.body with
         | Ok ids -> ids
         | Error _ -> Alcotest.failf "%s: %s" target r.body
       in
