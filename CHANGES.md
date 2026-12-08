@@ -1,5 +1,12 @@
 # Changes
 
+## 0.9.0 (2026-12-08)
+
+- Breaking: spool takes wiretype 0.8, and spool-dashboard spindle 0.16. A
+  payload's description that `[@@deriving wiretype]` writes is named
+  `<type>_shape` where it was `<type>_json`, so a kind is made over
+  `order_shape`.
+
 ## 0.8.0 (2026-12-04)
 
 - Breaking: a job waited for is kept while anything waits for it, so a

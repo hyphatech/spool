@@ -73,6 +73,5 @@ Each a design rule the code alone does not show, and the test that guards it.
 - **Where Hypha's rules are relaxed**: `invalid_arg` only in
   `src/spool.ml` (`Kind.make`, `Schedule.make`) and
   `dashboard/web/src/main.ml`, each for a constant written in source; and
-  the `litany` file's two `per-path`s, `dashboard/web/printer/`, a
-  build-time program, and `dashboard/web/src/api.ml`, which Spindle's
-  printer writes.
+  the `litany` file's `per-path` for `dashboard/web/printer/`, a
+  build-time program.

@@ -232,8 +232,3 @@
  (paths dashboard/web/printer/**)
  (ignore restricted-dependency)
  (reason "a build-time program: it prints the page's client, which dune writes into api.ml, and its errors, and exits with its status"))
-
-(per-path
- (paths _build/default/dashboard/web/src/api.ml)
- (ignore unsafe-obj-magic unsafe-partial-stdlib wildcard-over-owned-variant)
- (reason "the page's client as Spindle prints it while dune builds, never kept: its code is Spindle's printer's to hold, and no attribute of spool's can reach it"))

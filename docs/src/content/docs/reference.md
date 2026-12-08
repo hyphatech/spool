@@ -12,11 +12,11 @@ OCaml code names it as a module (`Spool_dashboard`).
 
 | Package | Libraries | What it is |
 |---|---|---|
-| `spool` | `spool` | The queue: its table's statements, kinds, enqueueing, the runner, schedules, a queue's pause and limits, and an operator's hand; its migrations installed in `share/spool/migrations` |
+| `spool` | `spool` | The queue: its table's statements, kinds, enqueueing, the runner, schedules, a queue's pause and limits, and an operator's hand. Its migrations are installed in `share/spool/migrations` |
 | `spool-dashboard` | `spool-dashboard` | The dashboard: routes of an application's own Spindle server, its page built in |
-| [`rowtype`, `rowtype-postgres`, `rowtype-migrate`](https://hyphatech.github.io/rowtype/) | the same | A statement described once, its Postgres backend, which spool runs over, and the command that applies spool's migrations, released on their own; `spool` installs `rowtype` and `rowtype-postgres` |
-| [`wiretype`](https://hyphatech.github.io/wiretype/) | `wiretype` | JSON as descriptions, which a job's payload is, released on its own; installed with `spool` |
-| [`spindle`, `spindle-postgres`](https://hyphatech.github.io/spindle/) | the same | The web framework the dashboard's routes are of, and its pool; installed with `spool-dashboard` |
+| [`rowtype`, `rowtype-postgres`, `rowtype-migrate`](https://hyphatech.github.io/rowtype/) | the same | A statement described once, its Postgres backend, which spool runs over, and the command that applies spool's migrations, released on their own. `spool` installs `rowtype` and `rowtype-postgres` |
+| [`wiretype`](https://hyphatech.github.io/wiretype/) | `wiretype` | Data contracts, which describe a job's payload, released on its own, and installed with `spool` |
+| [`spindle`, `spindle-postgres`](https://hyphatech.github.io/spindle/) | the same | The web framework the dashboard's routes are of, and its pool, installed with `spool-dashboard` |
 
 ## spool
 
@@ -53,7 +53,7 @@ OCaml code names it as a module (`Spool_dashboard`).
   described once, and running one on Postgres: the connection a job is
   enqueued through, its transaction, and the connection string a runner is
   given.
-- [`Wiretype`](https://hyphatech.github.io/wiretype/) -- JSON as
-  descriptions: a kind's payload.
+- [`Wiretype`](https://hyphatech.github.io/wiretype/) -- data contracts:
+  a kind's payload.
 - [`Spindle`](https://hyphatech.github.io/spindle/) -- the routes the
   dashboard is, and the access an application decides them by.

@@ -22,7 +22,7 @@ val actions : action list
 val action_name : action -> string
 (** As the wire writes it, [run_again]: for a policy's log line and span. *)
 
-val id_json : Spool.Id.t Wiretype.t
+val id_shape : Spool.Id.t Wiretype.t
 (** A job's id, as text: a counter that may pass what a browser's integer holds.
 *)
 
@@ -65,7 +65,7 @@ type moment = {
 (** What a job's attempt came to within a chart's minute. *)
 
 type job = {
-  id : Spool.Id.t; [@with id_json]
+  id : Spool.Id.t; [@with id_shape]
   queue : string;
   kind : string;
   state : state;
@@ -88,8 +88,8 @@ val job : ?minute:Ptime.t * Ptime.t * ended -> Spool.info -> job
     for, which its [in_minute] says. *)
 
 type edge = {
-  job : Spool.Id.t; [@with id_json]
-  waits_for : Spool.Id.t; [@with id_json]
+  job : Spool.Id.t; [@with id_shape]
+  waits_for : Spool.Id.t; [@with id_shape]
 }
 [@@deriving wiretype]
 
@@ -122,11 +122,11 @@ type queue_count = {
 
 val queue_counts : (string * Spool.state * int) list -> queue_count list
 
-val per_ms_json : int Wiretype.t
+val per_ms_shape : int Wiretype.t
 (** A rate's period in milliseconds: none before nothing, and none past what a
     span holds in nanoseconds. *)
 
-type rate = { attempts : int; per_ms : int [@with per_ms_json] }
+type rate = { attempts : int; per_ms : int [@with per_ms_shape] }
 [@@deriving wiretype]
 (** At most [attempts] begun in any [per_ms] milliseconds. *)
 
@@ -214,16 +214,16 @@ val chart :
 
 type selection = {
   ids : Spool.Id.t list;
-      [@with Wiretype.list ~min_items:1 ~max_items:500 id_json]
+      [@with Wiretype.list ~min_items:1 ~max_items:500 id_shape]
 }
 [@@deriving wiretype]
 
 type outcome = {
-  applied : Spool.Id.t list; [@with Wiretype.list id_json]
-  skipped : Spool.Id.t list; [@with Wiretype.list id_json]
+  applied : Spool.Id.t list; [@with Wiretype.list id_shape]
+  skipped : Spool.Id.t list; [@with Wiretype.list id_shape]
 }
 [@@deriving wiretype]
 (** What an action came to: the jobs it changed, and those it left as they were,
     as spool answered for each. *)
 
-type enqueued = { id : Spool.Id.t [@with id_json] } [@@deriving wiretype]
+type enqueued = { id : Spool.Id.t [@with id_shape] } [@@deriving wiretype]
